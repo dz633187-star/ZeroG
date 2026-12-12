@@ -30,7 +30,7 @@ $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
 $script:Tool = 'ag-region-bypass'
-$script:Ver  = '1.1.0'
+$script:Ver  = '1.2.0'
 
 # Аргументы, переданные скрипту (при -File все попадают сюда как строки).
 $script:RawArgs = @($args)
@@ -53,6 +53,18 @@ $script:Signatures = @(
         Offset  = 0
         Replace = [byte[]](0xC6,0x40,0x08,0x01,0x90,0x90)          # mov [rax+8],1 ; nop ; nop
         Marker  = [byte[]](0xC6,0x40,0x08,0x01,0x90,0x90, 0x48,0x8B,0x00, 0x24,0x00,0x00,0x00,0x00, 0x48,0x89,0x00,0x00)
+    },
+    [ordered]@{
+        Kind    = 'language_server'
+        Arch    = 'x64'
+        # Переименование ineligible -> inexigible (одинаковая длина): ломает
+        # JSON-тег поля, из-за которого клиент показывает
+        # "Your account is not eligible ... not available in your location".
+        Search  = [byte[]](0x69,0x6E,0x65,0x6C,0x69,0x67,0x69,0x62,0x6C,0x65)   # ineligible
+        Mask    = [bool[]]($false,$false,$false,$false,$false,$false,$false,$false,$false,$false)
+        Offset  = 0
+        Replace = [byte[]](0x69,0x6E,0x65,0x78,0x69,0x67,0x69,0x62,0x6C,0x65)   # inexigible
+        Marker  = [byte[]](0x69,0x6E,0x65,0x78,0x69,0x67,0x69,0x62,0x6C,0x65)   # inexigible
     },
     [ordered]@{
         Kind    = 'agy'
@@ -212,25 +224,23 @@ function Find-Pattern([byte[]]$data, [byte[]]$pattern, [bool[]]$mask, $enc) {
 # -----------------------------------------------------------------------------
 function Inspect-Target([string]$path, [object[]]$sigs, $enc) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-        return @{ Status = 'missing'; SigIndex = -1; Sites = 0; Kind = '' }
+        return @{ Status = 'missing'; Sites = 0; Kind = '' }
     }
     $data = [System.IO.File]::ReadAllBytes($path)
     if ($data.Length -eq 0) {
-        return @{ Status = 'unsupported'; SigIndex = -1; Sites = 0; Kind = '' }
+        return @{ Status = 'unsupported'; Sites = 0; Kind = $sigs[0].Kind }
     }
-    for ($i = 0; $i -lt $sigs.Count; $i++) {
-        $off = @(Find-Pattern $data $sigs[$i].Search $sigs[$i].Mask $enc)
-        if ($off.Count -gt 0) {
-            return @{ Status = 'stock'; SigIndex = $i; Sites = $off.Count; Kind = $sigs[$i].Kind }
-        }
+    # Считаем суммарно по всем гейтам: если хоть один гейт stock -> stock.
+    $stockSites = 0; $patchedSites = 0; $matched = $false
+    foreach ($s in $sigs) {
+        $off = @(Find-Pattern $data $s.Search $s.Mask $enc)
+        if ($off.Count -gt 0) { $stockSites += $off.Count; $matched = $true; continue }
+        $m = @(Find-Pattern $data $s.Marker $s.Mask $enc)
+        if ($m.Count -gt 0) { $patchedSites += $m.Count; $matched = $true }
     }
-    for ($i = 0; $i -lt $sigs.Count; $i++) {
-        $m = @(Find-Pattern $data $sigs[$i].Marker $sigs[$i].Mask $enc)
-        if ($m.Count -gt 0) {
-            return @{ Status = 'patched'; SigIndex = $i; Sites = $m.Count; Kind = $sigs[$i].Kind }
-        }
-    }
-    return @{ Status = 'unsupported'; SigIndex = -1; Sites = 0; Kind = $sigs[0].Kind }
+    if (-not $matched) { return @{ Status = 'unsupported'; Sites = 0; Kind = $sigs[0].Kind } }
+    if ($stockSites -gt 0) { return @{ Status = 'stock'; Sites = $stockSites; Kind = $sigs[0].Kind } }
+    return @{ Status = 'patched'; Sites = $patchedSites; Kind = $sigs[0].Kind }
 }
 
 # -----------------------------------------------------------------------------
@@ -430,24 +440,23 @@ function Do-Patch {
     $verifyFail = $false
 
     foreach ($t in $targets) {
-        $handled = $false
+        $kind = $t.Sigs[0].Kind
+        $patchedSites = 0
+        $appliedCount = 0
+        $unsupportedCount = 0
+        $backup = $null
         foreach ($s in $t.Sigs) {
             $r = Apply-Signature $t.Path $s $enc
-            if ($r.Status -eq 'unsupported') { continue }
-            if ($r.Status -eq 'verify_failed') { $verifyFail = $true }
-            $results.Add([pscustomobject]@{
-                kind   = $s.Kind
-                path   = $t.Path
-                status = $r.Status
-                sites  = $r.Sites
-                backup = $r.Backup
-            })
-            $handled = $true
-            break
+            switch ($r.Status) {
+                'patched'       { $patchedSites += $r.Sites; $appliedCount++; if ($r.Backup) { $backup = $r.Backup } }
+                'verify_failed' { $verifyFail = $true; $appliedCount++; if ($r.Backup) { $backup = $r.Backup } }
+                'unsupported'   { $unsupportedCount++ }
+            }
         }
-        if (-not $handled) {
-            $results.Add([pscustomobject]@{ kind = $t.Sigs[0].Kind; path = $t.Path; status = 'unsupported'; sites = 0; backup = $null })
-        }
+        $targetStatus = 'unsupported'
+        if ($verifyFail)  { $targetStatus = 'verify_failed' }
+        elseif ($appliedCount -gt 0) { $targetStatus = 'patched' }
+        $results.Add([pscustomobject]@{ kind = $kind; path = $t.Path; status = $targetStatus; sites = $patchedSites; backup = $backup })
     }
 
     $status = Overall-Status $results
@@ -609,19 +618,21 @@ Exit codes:
   4  patch verification failed
 
 How it works:
-  The "not available in your region" screen is a CLIENT-side check: a bool
-  field (hasValidAuth) inside the Go binaries language_server.exe / agy.exe.
-  The patch rewrites the machine code so the field is always true, using
-  context-anchored byte signatures (so unrelated code is never touched).
+  Two CLIENT-side gates are patched inside language_server.exe / agy.exe:
 
-    language_server x64:  cmp byte[rax+8],0 ; je  ->  mov byte[rax+8],1 ; nop; nop
-    agy x64:              test rax,rax ; je ; cmp ; jne  ->  test rax,rax ; nop ; jne
+  1) hasValidAuth (region screen "not available in your region"):
+     language_server x64:  cmp byte[rax+8],0 ; je  ->  mov byte[rax+8],1 ; nop; nop
+     agy x64:              test rax,rax ; je ; cmp ; jne  ->  test rax,rax ; nop ; jne
 
-  Server-side checks (license #3501, HTTP 400 "location not supported",
+  2) ineligible -> inexigible (server's "account not eligible ... not
+     available in your location" response). The protobuf/JSON field literal
+     is renamed (same length), so the client no longer sees the gate.
+
+  Server-side checks (license #3501, HTTP 400 "location not supported" by IP,
   quotas) are NOT touched.
 
 JSON output shape (for a controller program):
-  {"tool":"ag-region-bypass","version":"1.0.0","mode":"check","status":"stock",
+  {"tool":"ag-region-bypass","version":"1.2.0","mode":"check","status":"stock",
    "targets":[{"kind":"language_server","arch":"x64","path":"...","status":"stock","sites":1}]}
 "@
     Out-Text $help
