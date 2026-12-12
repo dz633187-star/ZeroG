@@ -70,7 +70,7 @@ namespace AntigravityProxySetup
 
         public SetupForm()
         {
-            Text = "Установка Antigravity Proxy v1.6.0";
+            Text = "Установка Antigravity Proxy v1.7.0";
             HandleCreated += (s, e) =>
             {
                 try

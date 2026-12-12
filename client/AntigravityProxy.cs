@@ -1094,7 +1094,7 @@ namespace AntigravityProxyApp
 
     public class AppCore
     {
-        public const string AppVersion = "1.6.0";
+        public const string AppVersion = "1.7.0";
         private const string RepoOwner = "dz633187-star";
         private const string RepoName = "antigravity-proxy";
 
@@ -2986,7 +2986,7 @@ namespace AntigravityProxyApp
         {
             if (string.IsNullOrEmpty(appPath)) return null;
 
-            // 1. Open AG Patcher для Antigravity 2.0+ патчит байты hasValidAuth и создаёт *.agybak бэкапы
+            // 1. Встроенный патчер (bypass/) и старые бэкапы создают *.orig / *.agybak рядом с бинарником
             try
             {
                 string dir = Path.GetDirectoryName(appPath);

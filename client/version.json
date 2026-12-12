@@ -1,5 +1,5 @@
 {
-  "version": "1.6.0",
-  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.6.0/AntigravityProxy.exe",
-  "notes": "Windows: режим системного VPN (TUN/Wintun), совместимость с Obsidian Prism (передача аргументов ярлыка и --remote-debugging-port=0), кэширование шрифтов и проверки патча, ускорение мониторинга сервисов, неблокирующий запуск Antigravity. Android: приложение с Liquid Glass UI, split tunneling, режимом VPN на всё устройство и TTL-кэшем DoH DNS."
+  "version": "1.7.0",
+  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.7.0/AntigravityProxy.exe",
+  "notes": "Самописный встроенный патчер региона (bypass/ag-region-bypass.ps1) вместо внешнего патчера, обновление документации, в комплекте Windows-клиент (с режимом TUN/Wintun VPN) и Android-приложение."
 }

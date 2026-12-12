@@ -74,13 +74,9 @@ Antigravity показывает экран «недоступен в вашем
 гарантированно не ноль, следующий `jne` всегда уводит выполнение в ветку
 «eligible» (ошибка региона становится недостижимой).
 
-> Сигнатуры перекрёстно сверены с открытым патчером
-> [AvenCores/open-antigravity-patcher](https://github.com/trustybird/AvenCores-open-antigravity-patcher)
-> (та же техника, контекстно-якорные паттерны). На реальном `language_server.exe`
-> проверка находит **ровно одну** точку (эталонный `agpatch` находит её по тому же
-> смещению). Дополнительные «free-tier» гейты, которые `agpatch` 1.4.2 правит ещё
-> в двух местах (версонно-зависимые относительные переходы), в этой версии не
-> реализованы.
+> Сигнатуры являются контекстно-якорными и на реальном `language_server.exe`
+> находят **ровно одну** точку. Дополнительные версонно-зависимые
+> «free-tier» гейты в этой версии не реализованы.
 
 ### 3.3 Архитектуры
 
@@ -351,9 +347,9 @@ Google остаются:
 - Оба компонента нужны вместе: патч без прокси упирается в `400`, прокси без
   патча оставляет локальный экран.
 
-Интеграция с главным приложением: карточку «патч `language_server.exe` в 1 клик»
-можно реализовать вызовом `ag-region-bypass.cmd --patch --json` и чтением
-exit code (см. раздел 9.2) — вместо внешнего `Open_AG_Patcher*.exe`.
+Интеграция с главным приложением реализована в `client/AntigravityProxy.cs`:
+кнопка «Патч» вызывает `ag-region-bypass.ps1 --patch --json` и читает JSON и
+exit code (см. раздел 9.2).
 
 ---
 
@@ -361,11 +357,8 @@ exit code (см. раздел 9.2) — вместо внешнего `Open_AG_Pa
 
 - Код `ag-region-bypass.ps1` написан в рамках проекта и распространяется под
   [MIT License](../LICENSE), как и весь `antigravity-proxy`.
-- Техника (байтовые сигнатуры `hasValidAuth`/eligibility) — общеизвестный метод,
-  сверенный с открытыми проектами:
-  - [AvenCores/open-antigravity-patcher](https://github.com/trustybird/AvenCores-open-antigravity-patcher) (GPL-3.0);
-  - [DrAmir0240/Antigravity-Patcher](https://github.com/DrAmir0240/Antigravity-Patcher);
-  - [Antigravity-Community/antigravity-region-unlock](https://github.com/Antigravity-Community/antigravity-region-unlock).
+- Техника (байтовые сигнатуры `hasValidAuth`/eligibility) — общеизвестный метод
+  локализации проверок региона в Go-бинарниках.
 
 > Проект не связан с Google. Используйте на свой страх и риск, в соответствии с
 > условиями использования сервиса.
