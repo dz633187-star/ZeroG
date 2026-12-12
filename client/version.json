@@ -1,5 +1,5 @@
 {
-  "version": "1.7.0",
-  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.7.0/AntigravityProxy.exe",
-  "notes": "Самописный встроенный патчер региона (bypass/ag-region-bypass.ps1) вместо внешнего патчера, обновление документации, в комплекте Windows-клиент (с режимом TUN/Wintun VPN) и Android-приложение."
+  "version": "1.8.0",
+  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.8.0/AntigravityProxy.exe",
+  "notes": "Добавлен второй гейт обхода региона в самописный патчер bypass/ag-region-bypass.ps1 (v1.2.0): переименование ineligible -> inexigible убирает сообщение «Your account is not eligible ... not available in your location». Пересобраны AntigravityProxy.exe / AntigravityProxySetup.exe / Uninstall.exe."
 }
