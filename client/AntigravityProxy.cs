@@ -1624,6 +1624,121 @@ namespace AntigravityProxyApp
             return "2";
         }
 
+        public static string FindBypassScript()
+        {
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            string[] candidates = {
+                Path.Combine(baseDir, "bypass", "ag-region-bypass.ps1"),
+                Path.Combine(baseDir, "ag-region-bypass.ps1"),
+                Path.GetFullPath(Path.Combine(baseDir, "..", "bypass", "ag-region-bypass.ps1")),
+                Path.Combine(AppRoot, "bypass", "ag-region-bypass.ps1")
+            };
+            foreach (var c in candidates)
+            {
+                if (File.Exists(c)) return c;
+            }
+
+            // Извлекаем встроенный скрипт (для портативного AntigravityProxy.exe)
+            try
+            {
+                var asm = System.Reflection.Assembly.GetExecutingAssembly();
+                using (var stream = asm.GetManifestResourceStream("ag-region-bypass.ps1"))
+                {
+                    if (stream != null)
+                    {
+                        string dir = Path.Combine(AppRoot, "bypass");
+                        if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                        string dst = Path.Combine(dir, "ag-region-bypass.ps1");
+                        using (var fs = File.Create(dst))
+                        {
+                            stream.CopyTo(fs);
+                        }
+                        using (var cmdStream = asm.GetManifestResourceStream("ag-region-bypass.cmd"))
+                        {
+                            if (cmdStream != null)
+                            {
+                                using (var cfs = File.Create(Path.Combine(dir, "ag-region-bypass.cmd")))
+                                {
+                                    cmdStream.CopyTo(cfs);
+                                }
+                            }
+                        }
+                        return dst;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("FindBypassScript extract error: " + ex.Message);
+            }
+            return "";
+        }
+
+        public static bool RunCustomBypass(string bypassScript, string action, string targetPath, out int exitCode, out string jsonOut, out string errOut)
+        {
+            exitCode = 1;
+            jsonOut = "";
+            errOut = "";
+            if (string.IsNullOrEmpty(bypassScript) || !File.Exists(bypassScript))
+            {
+                errOut = "Скрипт bypass/ag-region-bypass.ps1 не найден";
+                return false;
+            }
+
+            string targetDir = (!string.IsNullOrEmpty(targetPath) && File.Exists(targetPath))
+                ? Path.GetDirectoryName(targetPath)
+                : targetPath;
+
+            var argsSb = new StringBuilder();
+            argsSb.Append("-NoProfile -ExecutionPolicy Bypass -File \"").Append(bypassScript).Append("\"");
+            argsSb.Append(" --").Append(action);
+            if (!string.IsNullOrEmpty(targetDir))
+                argsSb.Append(" --path \"").Append(targetDir).Append("\"");
+            argsSb.Append(" --json");
+
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    Arguments = argsSb.ToString(),
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true,
+                    StandardOutputEncoding = Encoding.UTF8,
+                    StandardErrorEncoding = Encoding.UTF8
+                };
+
+                using (var p = Process.Start(psi))
+                {
+                    if (p == null)
+                    {
+                        errOut = "Не удалось запустить powershell.exe";
+                        return false;
+                    }
+                    var outTask = p.StandardOutput.ReadToEndAsync();
+                    var errTask = p.StandardError.ReadToEndAsync();
+                    if (!p.WaitForExit(30000))
+                    {
+                        try { p.Kill(); } catch { }
+                        errOut = "Таймаут выполнения ag-region-bypass.ps1";
+                        return false;
+                    }
+                    jsonOut = outTask.Wait(2000) ? (outTask.Result ?? "").Trim() : "";
+                    errOut = errTask.Wait(1000) ? (errTask.Result ?? "").Trim() : "";
+                    exitCode = p.ExitCode;
+                    return exitCode == 0;
+                }
+            }
+            catch (Exception ex)
+            {
+                errOut = ex.Message;
+                Log("RunCustomBypass: " + ex.Message);
+                return false;
+            }
+        }
+
         public static bool RunAutoPatch(string patcherPath, string appPath, string optionDigit, out string outputLog)
         {
             outputLog = "";
@@ -3153,8 +3268,8 @@ namespace AntigravityProxyApp
                     sb.AppendLine("  Overall Patch Status: " + (overall.HasValue ? overall.Value.ToString() : "null"));
                 }
             }
-            string patcher = FindPatcher();
-            sb.AppendLine("Patcher exe: " + (string.IsNullOrEmpty(patcher) ? "not found" : patcher));
+            string bypassScript = FindBypassScript();
+            sb.AppendLine("Bypass script: " + (string.IsNullOrEmpty(bypassScript) ? "not found" : bypassScript));
             sb.AppendLine();
 
             // 5. Running processes
@@ -5056,10 +5171,10 @@ namespace AntigravityProxyApp
 
             Action runPatcherAction = async () =>
             {
-                string patcher = AppCore.FindPatcher();
-                if (string.IsNullOrEmpty(patcher))
+                string bypassScript = AppCore.FindBypassScript();
+                if (string.IsNullOrEmpty(bypassScript))
                 {
-                    MessageBox.Show("Файл Open_AG_Patcher*.exe не найден в «Загрузках».", "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show("Скрипт bypass\\ag-region-bypass.ps1 не найден.", "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
 
@@ -5069,9 +5184,6 @@ namespace AntigravityProxyApp
                     MessageBox.Show("Antigravity не найден на этом компьютере.", "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
-
-                string opt = AppCore.DetectPatchOption(app);
-                string targetName = (opt == "1") ? "Antigravity IDE (опция 1)" : "Antigravity 2.0 (опция 2)";
 
                 bool wasRunning = false;
                 try
@@ -5085,8 +5197,8 @@ namespace AntigravityProxyApp
                 if (wasRunning)
                 {
                     var dr = MessageBox.Show(
-                        "Обнаружен запущенный Antigravity.\r\n\r\nЗакрыть его, автоматически применить патч для " + targetName + " и запустить обратно через прокси?\r\n(Локальный Xray и интернет не прервутся.)",
-                        "Автоматический патч",
+                        "Обнаружен запущенный Antigravity.\r\n\r\nЗакрыть его, применить самописный патч (bypass) и запустить обратно через прокси?\r\n(Локальный Xray и интернет не прервутся.)",
+                        "Самописный патч региона",
                         MessageBoxButtons.YesNo,
                         MessageBoxIcon.Question);
                     if (dr != DialogResult.Yes) return;
@@ -5103,13 +5215,15 @@ namespace AntigravityProxyApp
 
                 btnPatch.Enabled = false;
                 btnSrvPatch.Enabled = false;
-                lblPatch.Text = "Автопатч: " + targetName + "…";
+                lblPatch.Text = "Патч (bypass): выполняется…";
                 lblPatch.ForeColor = _p.warn;
                 dotPatch.DotColor = _p.warn;
 
-                string patchLog = "";
-                bool ran = await Task.Run(() => AppCore.RunAutoPatch(patcher, app, opt, out patchLog));
-                if (!string.IsNullOrWhiteSpace(patchLog)) AppCore.Log("AutoPatch output:\r\n" + patchLog);
+                int exitCode = 1;
+                string jsonOut = "";
+                string errOut = "";
+                bool ok = await Task.Run(() => AppCore.RunCustomBypass(bypassScript, "patch", app, out exitCode, out jsonOut, out errOut));
+                AppCore.Log("CustomBypass exit=" + exitCode + "\r\nSTDOUT: " + jsonOut + "\r\nSTDERR: " + errOut);
 
                 btnPatch.Enabled = true;
                 btnSrvPatch.Enabled = true;
@@ -5117,11 +5231,32 @@ namespace AntigravityProxyApp
                 UpdatePatch();
                 if (_activeTab == 2) RefreshServicesAsync();
 
-                if (!ran)
+                if (!ok)
                 {
-                    lblPatch.Text = "Автопатч отменён или не запустился";
-                    lblPatch.ForeColor = _p.err;
-                    dotPatch.DotColor = _p.err;
+                    if (exitCode == 3)
+                    {
+                        lblPatch.Text = "Сигнатура не найдена (новая версия?)";
+                        lblPatch.ForeColor = _p.warn;
+                        dotPatch.DotColor = _p.warn;
+                    }
+                    else if (exitCode == 4)
+                    {
+                        lblPatch.Text = "Проверка не прошла (файл откачен)";
+                        lblPatch.ForeColor = _p.err;
+                        dotPatch.DotColor = _p.err;
+                    }
+                    else
+                    {
+                        lblPatch.Text = "Ошибка патча (см. Отладку)";
+                        lblPatch.ForeColor = _p.err;
+                        dotPatch.DotColor = _p.err;
+                    }
+                    string detail = !string.IsNullOrEmpty(errOut) ? errOut : jsonOut;
+                    if (!string.IsNullOrEmpty(detail))
+                    {
+                        MessageBox.Show("Не удалось применить патч (код " + exitCode + "):\r\n\r\n" + detail,
+                            "Antigravity Proxy — bypass", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
                     return;
                 }
 
@@ -5131,10 +5266,10 @@ namespace AntigravityProxyApp
                     {
                         if (!AppCore.TestPort(10809)) AppCore.RestartXray();
                         string agArgs = AppCore.GetAntigravityLaunchArgs(app);
-                        AppCore.Log("AutoPatch relaunch: " + app + (string.IsNullOrEmpty(agArgs) ? "" : (" " + agArgs)));
+                        AppCore.Log("CustomBypass relaunch: " + app + (string.IsNullOrEmpty(agArgs) ? "" : (" " + agArgs)));
                         AppCore.StartWithProxyEnv(app, agArgs);
                     }
-                    catch (Exception ex) { AppCore.Log("AutoPatch relaunch: " + ex.Message); }
+                    catch (Exception ex) { AppCore.Log("CustomBypass relaunch: " + ex.Message); }
                 }
             };
 

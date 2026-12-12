@@ -313,6 +313,30 @@ namespace AntigravityProxySetup
                         }
                     }
 
+                    // 3b. Распаковываем самописный патчер региона (bypass/)
+                    string bypassDir = Path.Combine(targetDir, "bypass");
+                    if (!Directory.Exists(bypassDir)) Directory.CreateDirectory(bypassDir);
+                    foreach (var bf in new[] { "ag-region-bypass.ps1", "ag-region-bypass.cmd" })
+                    {
+                        string dst = Path.Combine(bypassDir, bf);
+                        using (var stream = asm.GetManifestResourceStream(bf))
+                        {
+                            if (stream != null)
+                            {
+                                using (var fs = File.Create(dst))
+                                {
+                                    stream.CopyTo(fs);
+                                }
+                                continue;
+                            }
+                        }
+                        string src = Path.Combine(sourceDir, "..", "bypass", bf);
+                        if (File.Exists(src) && !string.Equals(src, dst, StringComparison.OrdinalIgnoreCase))
+                        {
+                            File.Copy(src, dst, true);
+                        }
+                    }
+
                     // 4. Проверяем наличие папки XrayNL и копируем если нужно
                     string xrayDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XrayNL");
                     if (!Directory.Exists(xrayDir)) Directory.CreateDirectory(xrayDir);
