@@ -1594,12 +1594,22 @@ namespace AntigravityProxyApp
             {
                 s.homeButtons = GetDefaultHomeButtons();
             }
-            else if (!s.homeButtons.Exists(b => b != null && string.Equals(b.id, "chatgpt", StringComparison.OrdinalIgnoreCase)))
+            else
             {
-                var cg = new HomeButtonItem { id = "chatgpt", label = "ChatGPT (Web)", visible = true, primary = false };
-                int aiIdx = s.homeButtons.FindIndex(b => b != null && string.Equals(b.id, "aistudio", StringComparison.OrdinalIgnoreCase));
-                if (aiIdx >= 0) s.homeButtons.Insert(aiIdx + 1, cg);
-                else s.homeButtons.Add(cg);
+                if (!s.homeButtons.Exists(b => b != null && string.Equals(b.id, "chatgpt", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var cg = new HomeButtonItem { id = "chatgpt", label = "ChatGPT (Web)", visible = true, primary = false };
+                    int aiIdx = s.homeButtons.FindIndex(b => b != null && string.Equals(b.id, "aistudio", StringComparison.OrdinalIgnoreCase));
+                    if (aiIdx >= 0) s.homeButtons.Insert(aiIdx + 1, cg);
+                    else s.homeButtons.Add(cg);
+                }
+                if (!s.homeButtons.Exists(b => b != null && string.Equals(b.id, "codex", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var cx = new HomeButtonItem { id = "codex", label = "Codex (Desktop)", visible = true, primary = false };
+                    int cgIdx = s.homeButtons.FindIndex(b => b != null && string.Equals(b.id, "chatgpt", StringComparison.OrdinalIgnoreCase));
+                    if (cgIdx >= 0) s.homeButtons.Insert(cgIdx + 1, cx);
+                    else s.homeButtons.Add(cx);
+                }
             }
             if (!s.showPatchCard.HasValue) s.showPatchCard = true;
             if (!s.authBrowserProxy.HasValue) s.authBrowserProxy = true;
@@ -1620,6 +1630,7 @@ namespace AntigravityProxyApp
                 new HomeButtonItem { id = "antigravity", label = "Запустить Antigravity", visible = true, primary = true },
                 new HomeButtonItem { id = "aistudio", label = "AI Studio (Web)", visible = true, primary = false },
                 new HomeButtonItem { id = "chatgpt", label = "ChatGPT (Web)", visible = true, primary = false },
+                new HomeButtonItem { id = "codex", label = "Codex (Desktop)", visible = true, primary = false },
                 new HomeButtonItem { id = "telegram", label = "Telegram (SOCKS5)", visible = true, primary = false },
                 new HomeButtonItem { id = "opencode_gui", label = "OpenCode GUI", visible = true, primary = false },
                 new HomeButtonItem { id = "opencode_cli", label = "OpenCode CLI", visible = true, primary = false }
@@ -3044,6 +3055,45 @@ namespace AntigravityProxyApp
                 @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
             };
             foreach (var b in c) { if (File.Exists(b)) return b; }
+            return "";
+        }
+
+        public static string FindCodexApp()
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string[] candidates = {
+                Path.Combine(local, @"Microsoft\WindowsApps\chatgpt-desktop.exe"),
+                Path.Combine(local, @"Microsoft\WindowsApps\OpenAI.Codex_2p2nqsd0c76g0\chatgpt-desktop.exe"),
+                Path.Combine(local, @"Programs\Codex\Codex.exe"),
+                Path.Combine(local, @"Programs\OpenAI Codex\Codex.exe")
+            };
+            foreach (var p in candidates) { if (File.Exists(p)) return p; }
+
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    Arguments = "-NoProfile -Command \"(Get-AppxPackage OpenAI.Codex | Select-Object -First 1).InstallLocation\"",
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    CreateNoWindow = true
+                };
+                using (var proc = Process.Start(psi))
+                {
+                    if (proc != null)
+                    {
+                        string loc = proc.StandardOutput.ReadToEnd().Trim();
+                        proc.WaitForExit(3000);
+                        if (!string.IsNullOrEmpty(loc))
+                        {
+                            string exe = Path.Combine(loc, @"app\ChatGPT.exe");
+                            if (File.Exists(exe)) return exe;
+                        }
+                    }
+                }
+            }
+            catch { }
             return "";
         }
 
@@ -5745,6 +5795,26 @@ namespace AntigravityProxyApp
                     catch (Exception ex)
                     {
                         MessageBox.Show("Не удалось открыть браузер: " + ex.Message, "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                    break;
+
+                case "codex":
+                    try
+                    {
+                        if (!AppCore.TestPort(10809)) AppCore.RestartXray();
+                        string codex = AppCore.FindCodexApp();
+                        if (string.IsNullOrEmpty(codex))
+                        {
+                            MessageBox.Show("Приложение Codex (OpenAI.Codex / chatgpt-desktop.exe) не найдено.", "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            return;
+                        }
+                        string args = string.Format("--proxy-server=http://127.0.0.1:10809 --proxy-bypass-list=\"<local>;localhost;127.0.0.1;::1;{0}\"", Environment.MachineName);
+                        AppCore.Log("Launch Codex: " + codex + " " + args);
+                        AppCore.StartWithProxyEnv(codex, args, Path.GetDirectoryName(codex));
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show("Не удалось запустить Codex: " + ex.Message, "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     }
                     break;
 
