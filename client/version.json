@@ -1,5 +1,5 @@
 {
-  "version": "1.8.1",
-  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.8.1/AntigravityProxy.exe",
-  "notes": "Добавлена кнопка запуска ChatGPT (Web) через прокси и домены OpenAI/ChatGPT (включая авторизацию в браузере) в локальный PAC-сервер."
+  "version": "1.8.2",
+  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.8.2/AntigravityProxy.exe",
+  "notes": "Добавлена кнопка запуска Codex (Desktop) через прокси (OpenAI.Codex / chatgpt-desktop.exe) с передачей HTTP/HTTPS/ALL_PROXY и --proxy-server."
 }
