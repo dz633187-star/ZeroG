@@ -1,5 +1,5 @@
 {
-  "version": "1.8.2",
-  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.8.2/AntigravityProxy.exe",
-  "notes": "Добавлена кнопка запуска Codex (Desktop) через прокси (OpenAI.Codex / chatgpt-desktop.exe) с передачей HTTP/HTTPS/ALL_PROXY и --proxy-server."
+  "version": "1.8.3",
+  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.8.3/AntigravityProxy.exe",
+  "notes": "Исправлен перезапуск Codex/ChatGPT через прокси: если процесс уже запущен без прокси, приложение предлагает закрыть его и перезапустить с HTTP_PROXY/HTTPS_PROXY и --proxy-server."
 }

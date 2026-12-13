@@ -1103,7 +1103,7 @@ namespace AntigravityProxyApp
 
     public class AppCore
     {
-        public const string AppVersion = "1.8.2";
+        public const string AppVersion = "1.8.3";
         private const string RepoOwner = "dz633187-star";
         private const string RepoName = "antigravity-proxy";
 
