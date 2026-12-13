@@ -3197,6 +3197,70 @@ namespace AntigravityProxyApp
             return result;
         }
 
+        public static List<KeyValuePair<string, string>> ScanInstalledPrograms()
+        {
+            var result = new List<KeyValuePair<string, string>>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string[] roots = {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Start Menu\Programs"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"Microsoft\Windows\Start Menu\Programs")
+            };
+
+            object shell = null;
+            try
+            {
+                Type t = Type.GetTypeFromProgID("WScript.Shell");
+                if (t != null) shell = Activator.CreateInstance(t);
+            }
+            catch { }
+
+            foreach (var root in roots)
+            {
+                if (!Directory.Exists(root)) continue;
+                string[] lnks;
+                try { lnks = Directory.GetFiles(root, "*.lnk", SearchOption.AllDirectories); }
+                catch { continue; }
+
+                foreach (var lnk in lnks)
+                {
+                    try
+                    {
+                        string display = Path.GetFileNameWithoutExtension(lnk);
+                        string dl = display.ToLowerInvariant();
+                        if (dl.Contains("uninstall") || dl.Contains("удалить") || dl.Contains("деинсталл") ||
+                            dl.Contains("update") || dl.Contains("обновл") || dl.Contains("readme") ||
+                            dl.Contains("help") || dl.Contains("справка") || dl.Contains("license"))
+                            continue;
+
+                        string target = "";
+                        if (shell != null)
+                        {
+                            object shortcut = shell.GetType().InvokeMember("CreateShortcut",
+                                System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { lnk });
+                            if (shortcut != null)
+                            {
+                                object tp = shortcut.GetType().InvokeMember("TargetPath",
+                                    System.Reflection.BindingFlags.GetProperty, null, shortcut, null);
+                                target = (tp as string) ?? "";
+                            }
+                        }
+
+                        if (string.IsNullOrEmpty(target) || !target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!File.Exists(target)) continue;
+                        string tl = Path.GetFileName(target).ToLowerInvariant();
+                        if (tl.Contains("unins") || tl == "msiexec.exe" || tl == "cmd.exe" || tl == "powershell.exe") continue;
+
+                        if (seen.Add(target))
+                            result.Add(new KeyValuePair<string, string>(display, target));
+                    }
+                    catch { }
+                }
+            }
+
+            result.Sort((a, b) => string.Compare(a.Key, b.Key, StringComparison.OrdinalIgnoreCase));
+            return result;
+        }
+
         public static bool IsChromiumBrowser(string exePath)
         {
             if (string.IsNullOrEmpty(exePath)) return false;
@@ -4546,7 +4610,7 @@ namespace AntigravityProxyApp
         private UiInput inAppPath, inAppArgs;
         private TextBox tbAppPath, tbAppArgs;
         private CheckBox chkChromiumFlag;
-        private UiButton btnBrowseApp, btnRunAny, btnSaveApp, btnRunSaved, btnPinToHome, btnDelSaved, btnAddSite;
+        private UiButton btnBrowseApp, btnPickInstalledApp, btnRunAny, btnSaveApp, btnRunSaved, btnPinToHome, btnDelSaved, btnAddSite;
         private UiListBox lbSavedApps;
 
         // Embedded Settings (Tab 3)
@@ -4601,11 +4665,23 @@ namespace AntigravityProxyApp
         private Label lblPatch, lblApp;
         private UiButton btnPatch, btnSysProxy, btnVpnMode;
 
+        // Embedded Customize Home (Tab 5)
+        private Panel pnlCustomize;
+        private List<HomeButtonItem> _custItems = new List<HomeButtonItem>();
+        private UiCard cardCustList, cardCustEdit;
+        private Label lblCustTitle, lblCustName;
+        private UiListBox lbCustItems;
+        private UiButton btnCustUp, btnCustDown, btnCustAdd, btnCustDel, btnCustReset, btnCustSave, btnCustCancel;
+        private UiInput inCustLabel;
+        private TextBox tbCustLabel;
+        private CheckBox chkCustVisible, chkCustPrimary, chkCustShowSys;
+        private bool _updatingCust = false;
+
         // Tab 2: Services Monitor
         private UiCard cardSrvList, cardSrvProcs;
-        private UiStatusDot dotSrvHttp, dotSrvSocks, dotSrvSys, dotSrvPac, dotSrvDns, dotSrvPatch, dotSrvTun, dotSrvProcs;
+        private UiStatusDot dotSrvHttp, dotSrvSocks, dotSrvSys, dotSrvPac, dotSrvPatch, dotSrvTun, dotSrvProcs;
         private Label lblSrvHttp, lblSrvHttpVal, lblSrvSocks, lblSrvSocksVal;
-        private Label lblSrvSys, lblSrvSysVal, lblSrvPac, lblSrvPacVal, lblSrvDns, lblSrvDnsVal;
+        private Label lblSrvSys, lblSrvSysVal, lblSrvPac, lblSrvPacVal;
         private Label lblSrvPatch, lblSrvPatchVal, lblSrvTun, lblSrvTunVal;
         private Label lblSrvProcsTitle, lblSrvProcsVal, lblSrvConflict, lblVersion;
         private UiButton btnSrvRestartXray, btnSrvToggleSys, btnSrvTogglePac, btnSrvPatch, btnSrvToggleTun, btnSrvRefresh, btnCheckUpdate, btnClearEnv;
@@ -4795,17 +4871,20 @@ namespace AntigravityProxyApp
             pnlServices = new Panel { Location = new Point(192, 54), Size = new Size(540, 482), Visible = false };
             pnlSettings = new Panel { Location = new Point(192, 54), Size = new Size(540, 482), Visible = false };
             pnlDebug = new Panel { Location = new Point(192, 54), Size = new Size(540, 482), Visible = false };
+            pnlCustomize = new Panel { Location = new Point(192, 54), Size = new Size(540, 482), Visible = false };
             Controls.Add(pnlHome);
             Controls.Add(pnlApps);
             Controls.Add(pnlServices);
             Controls.Add(pnlSettings);
             Controls.Add(pnlDebug);
+            Controls.Add(pnlCustomize);
 
             BuildHomeTab();
             BuildAppsTab();
             BuildServicesTab();
             BuildSettingsTab();
             BuildDebugTab();
+            BuildCustomizeTab();
             WireEvents();
         }
 
@@ -4889,12 +4968,14 @@ namespace AntigravityProxyApp
             cardRunAny.Controls.Add(lblRunTitle);
 
             lblRunPath = new Label { Text = "Исполняемый файл (.exe, .cmd, .bat)", Location = new Point(16, 42), Size = new Size(300, 16), Font = new Font("Segoe UI", 8.25f) };
-            inAppPath = new UiInput { Location = new Point(16, 60), Size = new Size(376, 28) };
+            inAppPath = new UiInput { Location = new Point(16, 60), Size = new Size(308, 28) };
             inAppPath.Inner.Font = new Font("Consolas", 8.75f);
             tbAppPath = inAppPath.Inner;
-            btnBrowseApp = new UiButton { Text = "Обзор…", Location = new Point(400, 60), Size = new Size(88, 28), Radius = 6 };
+            btnPickInstalledApp = new UiButton { Text = "Список…", Location = new Point(330, 60), Size = new Size(76, 28), Radius = 6 };
+            btnBrowseApp = new UiButton { Text = "Обзор…", Location = new Point(412, 60), Size = new Size(76, 28), Radius = 6 };
             cardRunAny.Controls.Add(lblRunPath);
             cardRunAny.Controls.Add(inAppPath);
+            cardRunAny.Controls.Add(btnPickInstalledApp);
             cardRunAny.Controls.Add(btnBrowseApp);
 
             lblRunArgs = new Label { Text = "Аргументы запуска (необязательно)", Location = new Point(16, 94), Size = new Size(300, 16), Font = new Font("Segoe UI", 8.25f) };
@@ -5215,8 +5296,8 @@ namespace AntigravityProxyApp
                 Size = new Size(504, 366),
                 Multiline = true,
                 ReadOnly = true,
-                ScrollBars = ScrollBars.Both,
-                WordWrap = false,
+                ScrollBars = ScrollBars.None,
+                WordWrap = true,
                 BorderStyle = BorderStyle.FixedSingle,
                 Font = new Font("Consolas", 8.25f),
                 Text = ""
@@ -5231,6 +5312,170 @@ namespace AntigravityProxyApp
             pnlDebug.Controls.Add(btnDbgRefresh);
             pnlDebug.Controls.Add(btnDbgOpenLog);
             pnlDebug.Controls.Add(lblDbgCopied);
+        }
+
+        private void BuildCustomizeTab()
+        {
+            lblCustTitle = new Label
+            {
+                Text = "Персонализация главного экрана",
+                Location = new Point(18, 4),
+                Size = new Size(340, 22),
+                Font = new Font("Segoe UI Semibold", 10.5f)
+            };
+            pnlCustomize.Controls.Add(lblCustTitle);
+
+            cardCustList = new UiCard { Location = new Point(18, 32), Size = new Size(504, 214), Radius = 10 };
+            pnlCustomize.Controls.Add(cardCustList);
+
+            lbCustItems = new UiListBox { Location = new Point(14, 14), Size = new Size(376, 186) };
+            cardCustList.Controls.Add(lbCustItems);
+
+            btnCustUp = new UiButton { Text = "↑ Вверх", Location = new Point(400, 14), Size = new Size(90, 30), Radius = 6 };
+            btnCustDown = new UiButton { Text = "↓ Вниз", Location = new Point(400, 50), Size = new Size(90, 30), Radius = 6 };
+            btnCustAdd = new UiButton { Text = "+ Программа", Location = new Point(400, 92), Size = new Size(90, 30), Radius = 6 };
+            btnCustDel = new UiButton { Text = "Удалить", Location = new Point(400, 128), Size = new Size(90, 30), Radius = 6 };
+            btnCustReset = new UiButton { Text = "Сбросить", Location = new Point(400, 168), Size = new Size(90, 30), Radius = 6 };
+            cardCustList.Controls.AddRange(new Control[] { btnCustUp, btnCustDown, btnCustAdd, btnCustDel, btnCustReset });
+
+            cardCustEdit = new UiCard { Location = new Point(18, 256), Size = new Size(504, 124), Radius = 10 };
+            pnlCustomize.Controls.Add(cardCustEdit);
+
+            lblCustName = new Label { Text = "Название выбранной кнопки", Location = new Point(16, 12), Size = new Size(260, 16), Font = new Font("Segoe UI", 8.25f) };
+            inCustLabel = new UiInput { Location = new Point(16, 32), Size = new Size(472, 28) };
+            tbCustLabel = inCustLabel.Inner;
+            chkCustVisible = new CheckBox { Text = "Показывать кнопку на главном экране", Location = new Point(16, 68), Size = new Size(340, 22) };
+            chkCustPrimary = new CheckBox { Text = "Сделать широкой акцентной кнопкой (во всю ширину)", Location = new Point(16, 92), Size = new Size(420, 22) };
+            cardCustEdit.Controls.AddRange(new Control[] { lblCustName, inCustLabel, chkCustVisible, chkCustPrimary });
+
+            chkCustShowSys = new CheckBox { Text = "Показывать блок патча и системного прокси на главном экране", Location = new Point(22, 390), Size = new Size(490, 22) };
+            pnlCustomize.Controls.Add(chkCustShowSys);
+
+            btnCustSave = new UiButton { Text = "Применить", Location = new Point(18, 422), Size = new Size(150, 36), Radius = 7, Font = UiFonts.Semibold925 };
+            btnCustCancel = new UiButton { Text = "Отмена", Location = new Point(178, 422), Size = new Size(106, 36), Radius = 7 };
+            pnlCustomize.Controls.Add(btnCustSave);
+            pnlCustomize.Controls.Add(btnCustCancel);
+
+            lbCustItems.SelectedIndexChanged += (s, e) => LoadCustFields();
+            tbCustLabel.TextChanged += (s, e) =>
+            {
+                if (_updatingCust) return;
+                int i = lbCustItems.SelectedIndex;
+                if (i >= 0 && i < _custItems.Count) { _custItems[i].label = tbCustLabel.Text; RefreshCustList(i); }
+            };
+            chkCustVisible.CheckedChanged += (s, e) =>
+            {
+                if (_updatingCust) return;
+                int i = lbCustItems.SelectedIndex;
+                if (i >= 0 && i < _custItems.Count) { _custItems[i].visible = chkCustVisible.Checked; RefreshCustList(i); }
+            };
+            chkCustPrimary.CheckedChanged += (s, e) =>
+            {
+                if (_updatingCust) return;
+                int i = lbCustItems.SelectedIndex;
+                if (i >= 0 && i < _custItems.Count) { _custItems[i].primary = chkCustPrimary.Checked; RefreshCustList(i); }
+            };
+            btnCustUp.Click += (s, e) =>
+            {
+                int i = lbCustItems.SelectedIndex;
+                if (i <= 0 || i >= _custItems.Count) return;
+                var tmp = _custItems[i]; _custItems[i] = _custItems[i - 1]; _custItems[i - 1] = tmp;
+                RefreshCustList(i - 1);
+            };
+            btnCustDown.Click += (s, e) =>
+            {
+                int i = lbCustItems.SelectedIndex;
+                if (i < 0 || i >= _custItems.Count - 1) return;
+                var tmp = _custItems[i]; _custItems[i] = _custItems[i + 1]; _custItems[i + 1] = tmp;
+                RefreshCustList(i + 1);
+            };
+            btnCustAdd.Click += (s, e) =>
+            {
+                using (var ofd = new OpenFileDialog())
+                {
+                    ofd.Filter = "Программы (*.exe;*.cmd;*.bat)|*.exe;*.cmd;*.bat|Все файлы (*.*)|*.*";
+                    if (ofd.ShowDialog(this) == DialogResult.OK)
+                    {
+                        _custItems.Add(new HomeButtonItem
+                        {
+                            id = "custom:" + Guid.NewGuid().ToString("N").Substring(0, 8),
+                            label = Path.GetFileNameWithoutExtension(ofd.FileName),
+                            visible = true,
+                            primary = false,
+                            customPath = ofd.FileName,
+                            customArgs = "",
+                            chromiumFlag = AppCore.IsChromiumBrowser(ofd.FileName)
+                        });
+                        RefreshCustList(_custItems.Count - 1);
+                    }
+                }
+            };
+            btnCustDel.Click += (s, e) =>
+            {
+                int i = lbCustItems.SelectedIndex;
+                if (i < 0 || i >= _custItems.Count || !_custItems[i].IsCustom()) return;
+                _custItems.RemoveAt(i);
+                RefreshCustList(Math.Max(0, i - 1));
+            };
+            btnCustReset.Click += (s, e) =>
+            {
+                _custItems = AppCore.GetDefaultHomeButtons();
+                chkCustShowSys.Checked = true;
+                RefreshCustList(0);
+            };
+            btnCustSave.Click += (s, e) =>
+            {
+                _settings.homeButtons = _custItems;
+                _settings.showPatchCard = chkCustShowSys.Checked;
+                AppCore.SaveSettings(_settings);
+                RebuildHomeLaunchers();
+                SwitchTab(0);
+            };
+            btnCustCancel.Click += (s, e) => SwitchTab(0);
+        }
+
+        private void LoadCustomizePanel()
+        {
+            _custItems = new List<HomeButtonItem>();
+            var src = (_settings.homeButtons != null && _settings.homeButtons.Count > 0)
+                ? _settings.homeButtons : AppCore.GetDefaultHomeButtons();
+            foreach (var it in src) _custItems.Add(it.Clone());
+            chkCustShowSys.Checked = (_settings.showPatchCard != false);
+            RefreshCustList(0);
+        }
+
+        private void RefreshCustList(int selIdx)
+        {
+            _updatingCust = true;
+            lbCustItems.Items.Clear();
+            foreach (var it in _custItems)
+            {
+                string st = (it.visible ? "Показана" : "Скрыта") + (it.primary ? " · Широкая" : "") + (it.IsCustom() ? " · Своя" : " · Встроенная");
+                lbCustItems.Items.Add(it.label + "\n" + st);
+            }
+            if (selIdx >= 0 && selIdx < lbCustItems.Items.Count) lbCustItems.SelectedIndex = selIdx;
+            _updatingCust = false;
+            LoadCustFields();
+        }
+
+        private void LoadCustFields()
+        {
+            int i = lbCustItems.SelectedIndex;
+            bool ok = (i >= 0 && i < _custItems.Count);
+            _updatingCust = true;
+            tbCustLabel.Enabled = ok; chkCustVisible.Enabled = ok; chkCustPrimary.Enabled = ok;
+            if (ok)
+            {
+                tbCustLabel.Text = _custItems[i].label ?? "";
+                chkCustVisible.Checked = _custItems[i].visible;
+                chkCustPrimary.Checked = _custItems[i].primary;
+                btnCustDel.Enabled = _custItems[i].IsCustom();
+            }
+            else
+            {
+                tbCustLabel.Text = ""; chkCustVisible.Checked = false; chkCustPrimary.Checked = false; btnCustDel.Enabled = false;
+            }
+            _updatingCust = false;
         }
 
         private void WireEvents()
@@ -5705,13 +5950,84 @@ namespace AntigravityProxyApp
 
             btnCustomizeHome.Click += (s, e) =>
             {
-                using (var dlg = new CustomizeHomeDialog(_settings, _p, Icon))
+                LoadCustomizePanel();
+                SwitchTab(5);
+            };
+
+            btnPickInstalledApp.Click += async (s, e) =>
+            {
+                btnPickInstalledApp.Enabled = false;
+                btnPickInstalledApp.Text = "Поиск…";
+                var apps = await Task.Run(() => AppCore.ScanInstalledPrograms());
+                btnPickInstalledApp.Enabled = true;
+                btnPickInstalledApp.Text = "Список…";
+
+                if (apps.Count == 0)
                 {
-                    if (dlg.ShowDialog(this) == DialogResult.OK)
+                    MessageBox.Show("Не удалось найти установленные приложения в меню «Пуск».", "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+
+                using (var dlg = new Form())
+                {
+                    dlg.Text = "Выбрать установленное приложение";
+                    dlg.ClientSize = new Size(460, 420);
+                    dlg.StartPosition = FormStartPosition.CenterParent;
+                    dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                    dlg.MaximizeBox = false;
+                    dlg.MinimizeBox = false;
+                    dlg.BackColor = _p.bg;
+                    dlg.Font = UiFonts.Regular9;
+                    dlg.HandleCreated += (ds, de) => UiDraw.ApplyWindowTheme(dlg, _p, _settings.theme == "dark");
+
+                    var inSearch = new UiInput { Location = new Point(16, 14), Size = new Size(428, 28) };
+                    inSearch.ApplyPalette(_p);
+                    var lb = new UiListBox { Location = new Point(16, 52), Size = new Size(428, 308) };
+                    lb.BackColor = _p.inputBg; lb.ItemBackColor = _p.inputBg; lb.ItemForeColor = _p.ink;
+                    lb.SubTextColor = _p.muted; lb.SelectedItemBackColor = _p.accent; lb.SelectedItemForeColor = Color.White;
+
+                    var filtered = new List<KeyValuePair<string, string>>(apps);
+                    Action refill = () =>
                     {
-                        _settings = AppCore.LoadSettings();
-                        RebuildHomeLaunchers();
-                    }
+                        string q = (inSearch.Inner.Text ?? "").Trim().ToLowerInvariant();
+                        filtered.Clear();
+                        lb.Items.Clear();
+                        foreach (var a in apps)
+                        {
+                            if (q.Length == 0 || a.Key.ToLowerInvariant().Contains(q) || a.Value.ToLowerInvariant().Contains(q))
+                            {
+                                filtered.Add(a);
+                                lb.Items.Add(a.Key + "\n" + a.Value);
+                            }
+                        }
+                        if (lb.Items.Count > 0) lb.SelectedIndex = 0;
+                    };
+                    refill();
+                    inSearch.Inner.TextChanged += (ts, te) => refill();
+
+                    var btnOk = new UiButton { Text = "Выбрать", Location = new Point(262, 372), Size = new Size(92, 32), Radius = 7 };
+                    var btnCancel = new UiButton { Text = "Отмена", Location = new Point(360, 372), Size = new Size(84, 32), Radius = 7 };
+                    StylePrimaryButton(btnOk); StyleSecondaryButton(btnCancel);
+
+                    Action pick = () =>
+                    {
+                        int i = lb.SelectedIndex;
+                        if (i >= 0 && i < filtered.Count)
+                        {
+                            tbAppPath.Text = filtered[i].Value;
+                            chkChromiumFlag.Checked = AppCore.IsChromiumBrowser(filtered[i].Value);
+                            lblRunFeedback.Text = "Выбрано: " + filtered[i].Key;
+                            lblRunFeedback.ForeColor = _p.ok;
+                            dlg.DialogResult = DialogResult.OK;
+                            dlg.Close();
+                        }
+                    };
+                    btnOk.Click += (os, oe) => pick();
+                    lb.DoubleClick += (ds, de) => pick();
+                    btnCancel.Click += (cs, ce) => dlg.Close();
+                    dlg.AcceptButton = btnOk; dlg.CancelButton = btnCancel;
+                    dlg.Controls.AddRange(new Control[] { inSearch, lb, btnOk, btnCancel });
+                    dlg.ShowDialog(this);
                 }
             };
 
@@ -6198,6 +6514,7 @@ namespace AntigravityProxyApp
                 pnlServices.Size = new Size(540, desiredClientH - 54);
                 pnlSettings.Size = new Size(540, desiredClientH - 54);
                 pnlDebug.Size = new Size(540, desiredClientH - 54);
+                pnlCustomize.Size = new Size(540, desiredClientH - 54);
             }
             cardLaunch.Invalidate();
         }
@@ -6558,6 +6875,7 @@ namespace AntigravityProxyApp
             pnlServices.Visible = (tabIndex == 2);
             pnlSettings.Visible = (tabIndex == 3);
             pnlDebug.Visible = (tabIndex == 4);
+            pnlCustomize.Visible = (tabIndex == 5);
             StyleTabs();
             if (tabIndex == 2) RefreshServicesAsync();
         }
@@ -6568,7 +6886,7 @@ namespace AntigravityProxyApp
             for (int i = 0; i < navItems.Length; i++)
             {
                 if (navItems[i] == null) continue;
-                bool active = (i == _activeTab) || (i == 3 && _activeTab == 4);
+                bool active = (i == _activeTab) || (i == 0 && _activeTab == 5) || (i == 3 && _activeTab == 4);
                 if (active)
                 {
                     navItems[i].Fill = _p.card;
@@ -6635,11 +6953,12 @@ namespace AntigravityProxyApp
             pnlServices.BackColor = _p.bg;
             pnlSettings.BackColor = _p.bg;
             pnlDebug.BackColor = _p.bg;
+            pnlCustomize.BackColor = _p.bg;
 
             tabBar.FillColor = _p.elevated;
             tabBar.BorderColor = _p.border;
 
-            UiCard[] cards = { cardNode, cardLaunch, cardSys, cardRunAny, cardSavedApps, cardSrvList, cardSrvProcs, cardSetProfile, cardSetOpts };
+            UiCard[] cards = { cardNode, cardLaunch, cardSys, cardRunAny, cardSavedApps, cardSrvList, cardSrvProcs, cardSetProfile, cardSetOpts, cardCustList, cardCustEdit };
             foreach (var c in cards)
             {
                 c.FillColor = _p.card;
@@ -6647,10 +6966,10 @@ namespace AntigravityProxyApp
                 c.BackColor = _p.card;
             }
 
-            Label[] inkLabels = { lblTitle, lblStatus, lblLaunchTitle, lblRunTitle, lblSavedTitle, lblSrvHttp, lblSrvSocks, lblSrvSys, lblSrvPac, lblSrvPatch, lblSrvTun, lblSrvProcsTitle, lblSetTitle, lblSetOptsTitle, lblDbgTitle };
+            Label[] inkLabels = { lblTitle, lblStatus, lblLaunchTitle, lblRunTitle, lblSavedTitle, lblSrvHttp, lblSrvSocks, lblSrvSys, lblSrvPac, lblSrvPatch, lblSrvTun, lblSrvProcsTitle, lblSetTitle, lblSetOptsTitle, lblDbgTitle, lblCustTitle };
             foreach (var l in inkLabels) { l.ForeColor = _p.ink; l.BackColor = Color.Transparent; }
 
-            Label[] mutedLabels = { lblHeaderStatus, lblDetail, lblNodeMeta, lblPatch, lblApp, lblRunPath, lblRunArgs, lblRunFeedback, lblSrvHttpVal, lblSrvSocksVal, lblSrvSysVal, lblSrvPacVal, lblSrvPatchVal, lblSrvTunVal, lblSrvProcsVal, lblSrvConflict, lblVersion, lblSetNote, lblSetName, lblSetProto, lblSetH, lblSetPt, lblSetU, lblSetPw };
+            Label[] mutedLabels = { lblHeaderStatus, lblDetail, lblNodeMeta, lblPatch, lblApp, lblRunPath, lblRunArgs, lblRunFeedback, lblSrvHttpVal, lblSrvSocksVal, lblSrvSysVal, lblSrvPacVal, lblSrvPatchVal, lblSrvTunVal, lblSrvProcsVal, lblSrvConflict, lblVersion, lblSetNote, lblSetName, lblSetProto, lblSetH, lblSetPt, lblSetU, lblSetPw, lblCustName };
             foreach (var l in mutedLabels) { l.ForeColor = _p.muted; l.BackColor = Color.Transparent; }
             lblDbgCopied.ForeColor = _p.ok;
             lblDbgCopied.BackColor = Color.Transparent;
@@ -6661,8 +6980,14 @@ namespace AntigravityProxyApp
             chkSetAutoUpdate.BackColor = Color.Transparent;
             chkSetAuthPac.ForeColor = _p.muted;
             chkSetAuthPac.BackColor = Color.Transparent;
+            chkCustVisible.ForeColor = _p.ink;
+            chkCustVisible.BackColor = Color.Transparent;
+            chkCustPrimary.ForeColor = _p.ink;
+            chkCustPrimary.BackColor = Color.Transparent;
+            chkCustShowSys.ForeColor = _p.muted;
+            chkCustShowSys.BackColor = Color.Transparent;
 
-            UiInput[] inputs = { inAppPath, inAppArgs, inSetName, inSetH, inSetPt, inSetU, inSetPw };
+            UiInput[] inputs = { inAppPath, inAppArgs, inSetName, inSetH, inSetPt, inSetU, inSetPw, inCustLabel };
             foreach (var inp in inputs) { if (inp != null) inp.ApplyPalette(_p); }
             tbDbgReport.BackColor = _p.inputBg;
             tbDbgReport.ForeColor = _p.ink;
@@ -6673,8 +6998,14 @@ namespace AntigravityProxyApp
             lbSavedApps.SubTextColor = _p.muted;
             lbSavedApps.SelectedItemBackColor = _p.accent;
             lbSavedApps.SelectedItemForeColor = Color.White;
+            lbCustItems.BackColor = _p.inputBg;
+            lbCustItems.ItemBackColor = _p.inputBg;
+            lbCustItems.ItemForeColor = _p.ink;
+            lbCustItems.SubTextColor = _p.muted;
+            lbCustItems.SelectedItemBackColor = _p.accent;
+            lbCustItems.SelectedItemForeColor = Color.White;
 
-            UiButton[] secButtons = { btnSettings, btnTheme, btnStatus, btnSpeed, btnCustomizeHome, btnPatch, btnBrowseApp, btnSaveApp, btnRunSaved, btnPinToHome, btnDelSaved, btnAddSite, btnSrvRestartXray, btnSrvToggleSys, btnSrvTogglePac, btnSrvPatch, btnSrvToggleTun, btnSrvRefresh, btnCheckUpdate, btnClearEnv, btnSetAdd, btnSetDel, btnSetImportUri, btnSetTest, btnSetCancel, btnSetDebug, btnDbgBack, btnDbgRefresh, btnDbgOpenLog };
+            UiButton[] secButtons = { btnSettings, btnTheme, btnStatus, btnSpeed, btnCustomizeHome, btnPatch, btnBrowseApp, btnPickInstalledApp, btnSaveApp, btnRunSaved, btnPinToHome, btnDelSaved, btnAddSite, btnSrvRestartXray, btnSrvToggleSys, btnSrvTogglePac, btnSrvPatch, btnSrvToggleTun, btnSrvRefresh, btnCheckUpdate, btnClearEnv, btnSetAdd, btnSetDel, btnSetImportUri, btnSetTest, btnSetCancel, btnSetDebug, btnDbgBack, btnDbgRefresh, btnDbgOpenLog, btnCustUp, btnCustDown, btnCustAdd, btnCustDel, btnCustReset, btnCustCancel };
             foreach (var b in secButtons) StyleSecondaryButton(b);
 
             if (btnWinMin != null)
@@ -6707,6 +7038,7 @@ namespace AntigravityProxyApp
             StylePrimaryButton(btnUpdate);
             StylePrimaryButton(btnSetSave);
             StylePrimaryButton(btnDbgCopy);
+            StylePrimaryButton(btnCustSave);
             UpdateSettingsActiveButton(_setCurrentIdx);
 
             btnTheme.Text = "";
