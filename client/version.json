@@ -1,5 +1,5 @@
 {
-  "version": "1.8.3",
-  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.8.3/AntigravityProxy.exe",
-  "notes": "Исправлен перезапуск Codex/ChatGPT через прокси: если процесс уже запущен без прокси, приложение предлагает закрыть его и перезапустить с HTTP_PROXY/HTTPS_PROXY и --proxy-server."
+  "version": "1.8.4",
+  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.8.4/AntigravityProxy.exe",
+  "notes": "Автоматическая запись HTTP_PROXY/HTTPS_PROXY/ALL_PROXY в ~/.codex/.env при запуске Codex (Desktop), чтобы Rust-бэкенд codex.exe тоже шёл строго через 127.0.0.1:10809."
 }
