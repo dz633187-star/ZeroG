@@ -1144,9 +1144,9 @@ namespace AntigravityProxyApp
 
     public class AppCore
     {
-        public const string AppVersion = "2.0.0";
+        public const string AppVersion = "2.1.0";
         private const string RepoOwner = "dz633187-star";
-        private const string RepoName = "antigravity-proxy";
+        private const string RepoName = "ZeroG";
 
         [DllImport("wininet.dll", SetLastError = true)]
         private static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);
@@ -1526,7 +1526,8 @@ namespace AntigravityProxyApp
                             var asset = item as Dictionary<string, object>;
                             if (asset == null) continue;
                             string aname = (asset.ContainsKey("name") && asset["name"] != null) ? asset["name"].ToString() : "";
-                            if (aname.Equals("AntigravityProxy.exe", StringComparison.OrdinalIgnoreCase))
+                            if (aname.Equals("ZeroG.exe", StringComparison.OrdinalIgnoreCase) ||
+                                aname.Equals("AntigravityProxy.exe", StringComparison.OrdinalIgnoreCase))
                             {
                                 dl = (asset.ContainsKey("browser_download_url") && asset["browser_download_url"] != null) ? asset["browser_download_url"].ToString() : "";
                                 break;
@@ -4806,7 +4807,7 @@ namespace AntigravityProxyApp
         {
             if (enableTunOnStart) AppCore.TunEnabled = true;
             _startMinimized = startMinimized;
-            Text = "Antigravity Proxy";
+            Text = "ZeroG";
             ClientSize = new Size(736, 540);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.None;
@@ -4896,7 +4897,7 @@ namespace AntigravityProxyApp
 
             lblTitle = new Label
             {
-                Text = "Antigravity Proxy",
+                Text = "ZeroG",
                 Location = new Point(16, 16),
                 Size = new Size(160, 22),
                 Font = new Font("Segoe UI Semibold", 11f)
@@ -6145,9 +6146,9 @@ namespace AntigravityProxyApp
             {
                 using (var sfd = new SaveFileDialog())
                 {
-                    sfd.Title = "Экспорт настроек Antigravity Proxy";
+                    sfd.Title = "Экспорт настроек ZeroG";
                     sfd.Filter = "JSON (*.json)|*.json";
-                    sfd.FileName = "antigravity-proxy-settings.json";
+                    sfd.FileName = "zerog-settings.json";
                     if (sfd.ShowDialog(this) == DialogResult.OK)
                     {
                         try
@@ -7982,7 +7983,7 @@ namespace AntigravityProxyApp
             notifyIcon = new NotifyIcon
             {
                 Icon = _baseTrayIcon,
-                Text = "Antigravity Proxy",
+                Text = "ZeroG",
                 Visible = true
             };
 

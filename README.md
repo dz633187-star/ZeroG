@@ -1,7 +1,7 @@
-﻿# Antigravity Proxy — удобный менеджер прокси для Antigravity и браузера
+﻿# ZeroG — удобный менеджер прокси и VPN для Antigravity, ChatGPT, Codex и браузеров
 
-[![GitHub Release](https://img.shields.io/github/v/release/dz633187-star/antigravity-proxy?color=38bdf8&style=flat-square)](https://github.com/dz633187-star/antigravity-proxy/releases/latest)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-blue?style=flat-square)](https://github.com/dz633187-star/antigravity-proxy)
+[![GitHub Release](https://img.shields.io/github/v/release/dz633187-star/ZeroG?color=38bdf8&style=flat-square)](https://github.com/dz633187-star/ZeroG/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-blue?style=flat-square)](https://github.com/dz633187-star/ZeroG)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](LICENSE)
 
 Автономное компактное Windows-приложение (`.exe`) для управления локальным прокси, мгновенного переключения между серверами, замера реальной скорости и комфортной работы с **Antigravity**, **OpenCode**, **Gemini** и **Google AI Studio** из РФ.
@@ -11,7 +11,7 @@
 ## ⚡ Быстрый старт (Скачать)
 
 Самый простой способ установки:
-1. Перейдите в **[Релизы (GitHub Releases)](https://github.com/dz633187-star/antigravity-proxy/releases/latest)**.
+1. Перейдите в **[Релизы (GitHub Releases)](https://github.com/dz633187-star/ZeroG/releases/latest)**.
 2. Скачайте **`AntigravityProxySetup.exe`** (готовый инсталлятор).
 3. Запустите инсталлятор, выберите нужные ярлыки (Рабочий стол, меню «Пуск», панель задач) и нажмите **«Установить»**.
 4. Запустите приложение из меню «Пуск» или с рабочего стола, откройте **«Настройки»**, впишите ваши данные прокси и нажмите **«Сохранить»**.
@@ -121,4 +121,4 @@ build.cmd
 
 ## Лицензия
 
-Исходный код Antigravity Proxy распространяется под лицензией [MIT License](LICENSE) — свободно для личного и коммерческого использования.
+Исходный код ZeroG распространяется под лицензией [MIT License](LICENSE) — свободно для личного и коммерческого использования.

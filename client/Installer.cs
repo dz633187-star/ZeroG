@@ -70,7 +70,7 @@ namespace AntigravityProxySetup
 
         public SetupForm()
         {
-            Text = "Установка Antigravity Proxy v2.0.0";
+            Text = "Установка ZeroG v2.1.0";
             HandleCreated += (s, e) =>
             {
                 try
@@ -93,7 +93,7 @@ namespace AntigravityProxySetup
 
             var lblTitle = new Label
             {
-                Text = "Установка Antigravity Proxy",
+                Text = "Установка ZeroG",
                 Font = new Font("Segoe UI", 14f, FontStyle.Bold),
                 ForeColor = Color.White,
                 Location = new Point(24, 20),
@@ -191,7 +191,7 @@ namespace AntigravityProxySetup
 
             chkRunAfter = new CheckBox
             {
-                Text = "Запустить Antigravity Proxy после завершения",
+                Text = "Запустить ZeroG после завершения",
                 Location = new Point(24, 259),
                 AutoSize = true,
                 Checked = true,
@@ -374,14 +374,14 @@ namespace AntigravityProxySetup
                     if (chkDesktop.Checked)
                     {
                         string desktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
-                        CreateShortcut(Path.Combine(desktop, "Antigravity Proxy.lnk"), targetExe, targetDir, icoPath, "Antigravity Proxy");
+                        CreateShortcut(Path.Combine(desktop, "ZeroG.lnk"), targetExe, targetDir, icoPath, "ZeroG");
                     }
 
                     // 7. Создаем ярлык в Меню «Пуск»
                     if (chkStartMenu.Checked)
                     {
                         string programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
-                        CreateShortcut(Path.Combine(programs, "Antigravity Proxy.lnk"), targetExe, targetDir, icoPath, "Antigravity Proxy");
+                        CreateShortcut(Path.Combine(programs, "ZeroG.lnk"), targetExe, targetDir, icoPath, "ZeroG");
                     }
 
                     // 8. Закрепление на панели задач
@@ -393,8 +393,8 @@ namespace AntigravityProxySetup
                             string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
                             string taskbarDir = Path.Combine(appData, @"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
                             if (!Directory.Exists(taskbarDir)) Directory.CreateDirectory(taskbarDir);
-                            string taskbarLnk = Path.Combine(taskbarDir, "Antigravity Proxy.lnk");
-                            CreateShortcut(taskbarLnk, targetExe, targetDir, icoPath, "Antigravity Proxy");
+                            string taskbarLnk = Path.Combine(taskbarDir, "ZeroG.lnk");
+                            CreateShortcut(taskbarLnk, targetExe, targetDir, icoPath, "ZeroG");
 
                             // B. Вызываем Shell verb для надежного закрепления
                             PinToTaskbar(targetExe);
@@ -436,7 +436,7 @@ namespace AntigravityProxySetup
                     catch { }
                 }
 
-                MessageBox.Show("Antigravity Proxy успешно установлен!\r\nЯрлыки добавлены в меню Пуск и на рабочий стол.", "Готово", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("ZeroG успешно установлен!\r\nЯрлыки добавлены в меню Пуск и на рабочий стол.", "Готово", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 Close();
             }
             else
@@ -506,7 +506,7 @@ namespace AntigravityProxySetup
                     if (key != null)
                     {
                         string uninstallExe = Path.Combine(installDir, "Uninstall.exe");
-                        key.SetValue("DisplayName", "Antigravity Proxy");
+                        key.SetValue("DisplayName", "ZeroG");
                         key.SetValue("DisplayVersion", "1.2.0");
                         key.SetValue("Publisher", "Antigravity");
                         key.SetValue("DisplayIcon", iconPath);

@@ -1,5 +1,5 @@
 {
-  "version": "2.0.0",
-  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v2.0.0/AntigravityProxy.exe",
-  "notes": "v2.0.0: Встроенная персонализация главного экрана, выбор приложений из списка меню «Пуск» с поиском, скрыты скроллбары в Отладке и списках, кнопка «Лучший» (автовыбор прокси по пингу), расширенное меню трея (профили/режимы/запуск), автозапуск с Windows (--minimized), экспорт/импорт настроек и живой счётчик подключений."
+  "version": "2.1.0",
+  "downloadUrl": "https://github.com/dz633187-star/ZeroG/releases/download/v2.1.0/AntigravityProxy.exe",
+  "notes": "Ребрендинг в ZeroG (совместимость автообновлений сохранена: старые версии обновляются автоматически), полное завершение xray/PAC/TUN/системного прокси при выходе (ShutdownAll)."
 }

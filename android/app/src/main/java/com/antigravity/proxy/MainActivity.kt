@@ -219,7 +219,7 @@ fun AntigravityMobileApp() {
                 ) {
                     Column {
                         Text(
-                            text = "Antigravity Proxy",
+                            text = "ZeroG",
                             color = p.ink,
                             fontSize = 21.sp,
                             fontWeight = FontWeight.Bold

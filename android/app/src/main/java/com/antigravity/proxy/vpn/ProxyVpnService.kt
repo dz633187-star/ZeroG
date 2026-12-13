@@ -161,7 +161,7 @@ class ProxyVpnService : VpnService() {
             }
 
             val builder = Builder()
-                .setSession("Antigravity Proxy")
+                .setSession("ZeroG")
                 .setMtu(8500)
                 .addAddress("10.10.10.2", 30)
                 .addRoute("0.0.0.0", 0)
@@ -296,7 +296,7 @@ class ProxyVpnService : VpnService() {
             if (nm.getNotificationChannel(CHANNEL_ID) == null) {
                 val ch = NotificationChannel(
                     CHANNEL_ID,
-                    "Antigravity Proxy VPN",
+                    "ZeroG VPN",
                     NotificationManager.IMPORTANCE_LOW
                 )
                 nm.createNotificationChannel(ch)
@@ -325,7 +325,7 @@ class ProxyVpnService : VpnService() {
         }
 
         return builder
-            .setContentTitle("Antigravity Proxy")
+            .setContentTitle("ZeroG")
             .setContentText(text)
             .setSmallIcon(R.drawable.ic_tile)
             .setContentIntent(openPi)
