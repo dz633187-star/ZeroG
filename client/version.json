@@ -1,5 +1,5 @@
 {
-  "version": "1.8.4",
-  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.8.4/AntigravityProxy.exe",
-  "notes": "Автоматическая запись HTTP_PROXY/HTTPS_PROXY/ALL_PROXY в ~/.codex/.env при запуске Codex (Desktop), чтобы Rust-бэкенд codex.exe тоже шёл строго через 127.0.0.1:10809."
+  "version": "1.9.0",
+  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.9.0/AntigravityProxy.exe",
+  "notes": "Редизайн интерфейса «Precision Rail»: левая боковая навигация, обновлённые тёмная и светлая палитры, индикатор активного раздела, индиго-подсветка режима VPN TUN."
 }
