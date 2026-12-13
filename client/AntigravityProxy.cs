@@ -269,6 +269,8 @@ namespace AntigravityProxyApp
 
         private const int DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19;
         private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+        private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+        private const int DWMWCP_ROUND = 2;
         private const int DWMWA_BORDER_COLOR = 34;
         private const int DWMWA_CAPTION_COLOR = 35;
         private const int DWMWA_TEXT_COLOR = 36;
@@ -291,6 +293,8 @@ namespace AntigravityProxyApp
                 int captionColor = ToColorRef(p.bg);
                 int textColor = ToColorRef(p.muted);
                 int borderColor = ToColorRef(p.border);
+                int cornerPref = DWMWCP_ROUND;
+                DwmSetWindowAttribute(form.Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref cornerPref, sizeof(int));
                 DwmSetWindowAttribute(form.Handle, DWMWA_CAPTION_COLOR, ref captionColor, sizeof(int));
                 DwmSetWindowAttribute(form.Handle, DWMWA_TEXT_COLOR, ref textColor, sizeof(int));
                 DwmSetWindowAttribute(form.Handle, DWMWA_BORDER_COLOR, ref borderColor, sizeof(int));
@@ -4430,10 +4434,26 @@ namespace AntigravityProxyApp
         private TextBox tbDbgReport;
         private UiButton btnDbgBack, btnDbgCopy, btnDbgRefresh, btnDbgOpenLog;
 
-        // Precision Rail Sidebar
+        // Precision Rail Sidebar & Custom Window Controls
+        [DllImport("user32.dll")]
+        private static extern bool ReleaseCapture();
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int Msg, int wParam, int lParam);
+
         private Panel pnlRail, railDivider, railBorderRight;
         private Label lblRailVer, lblRailFooter;
-        private UiButton btnRailDebug;
+        private UiButton btnRailDebug, btnWinMin, btnWinClose;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                const int CS_DROPSHADOW = 0x00020000;
+                var cp = base.CreateParams;
+                cp.ClassStyle |= CS_DROPSHADOW;
+                return cp;
+            }
+        }
 
         // Tab 0: Home
         private UiCard cardNode, cardLaunch, cardSys;
@@ -4469,7 +4489,7 @@ namespace AntigravityProxyApp
             Text = "Antigravity Proxy";
             ClientSize = new Size(736, 540);
             StartPosition = FormStartPosition.CenterScreen;
-            FormBorderStyle = FormBorderStyle.FixedSingle;
+            FormBorderStyle = FormBorderStyle.None;
             MaximizeBox = false;
             ShowInTaskbar = true;
             Font = UiFonts.Regular9;
@@ -4602,15 +4622,39 @@ namespace AntigravityProxyApp
             Controls.Add(dotHeader);
             Controls.Add(lblHeaderStatus);
 
-            btnUpdate = new UiButton { Text = "Обновить", Location = new Point(582, 12), Size = new Size(92, 32), Radius = 8, IconKind = UiIconKind.ArrowUp, Visible = false };
-            btnTheme = new UiButton { Text = "", Location = new Point(682, 12), Size = new Size(34, 32), Radius = 8, IconKind = UiIconKind.Sun };
+            btnUpdate = new UiButton { Text = "Обновить", Location = new Point(512, 12), Size = new Size(92, 32), Radius = 8, IconKind = UiIconKind.ArrowUp, Visible = false };
+            btnTheme = new UiButton { Text = "", Location = new Point(612, 12), Size = new Size(34, 32), Radius = 8, IconKind = UiIconKind.Sun };
+            btnWinMin = new UiButton { Text = "—", Location = new Point(654, 12), Size = new Size(32, 32), Radius = 8, BorderWidth = 0 };
+            btnWinClose = new UiButton { Text = "✕", Location = new Point(692, 12), Size = new Size(32, 32), Radius = 8, BorderWidth = 0 };
             Controls.Add(btnUpdate);
             Controls.Add(btnTheme);
+            Controls.Add(btnWinMin);
+            Controls.Add(btnWinClose);
+
+            MouseEventHandler dragWindow = (s, e) =>
+            {
+                if (e.Button == MouseButtons.Left)
+                {
+                    ReleaseCapture();
+                    SendMessage(Handle, 0xA1, 0x2, 0);
+                }
+            };
+            MouseDown += dragWindow;
+            pnlRail.MouseDown += dragWindow;
+            lblTitle.MouseDown += dragWindow;
+            lblRailVer.MouseDown += dragWindow;
+            lblHeaderStatus.MouseDown += dragWindow;
+            dotHeader.MouseDown += dragWindow;
+
+            btnWinMin.Click += (s, e) => { WindowState = FormWindowState.Minimized; };
+            btnWinClose.Click += (s, e) => { Close(); };
 
             _tip = new ToolTip { InitialDelay = 300, ReshowDelay = 100 };
             _tip.SetToolTip(btnSettings, "Настройки");
             _tip.SetToolTip(btnTheme, "Переключить тему");
             _tip.SetToolTip(btnUpdate, "Установить обновление");
+            _tip.SetToolTip(btnWinMin, "Свернуть в трей");
+            _tip.SetToolTip(btnWinClose, "Закрыть");
 
             // === CONTENT CONTAINERS ===
             pnlHome = new Panel { Location = new Point(192, 54), Size = new Size(540, 482), AutoScroll = false };
@@ -4633,8 +4677,8 @@ namespace AntigravityProxyApp
             btnRailDebug.Click += (s, e) =>
             {
                 _returnTab = (_activeTab >= 0 && _activeTab <= 2) ? _activeTab : 0;
-                if (tbDbgReport != null) tbDbgReport.Text = AppCore.BuildDiagnosticsReport(_settings);
                 SwitchTab(4);
+                LoadDebugReportAsync();
             };
         }
 
@@ -6273,6 +6317,25 @@ namespace AntigravityProxyApp
 
             UiButton[] secButtons = { btnSettings, btnTheme, btnStatus, btnSpeed, btnCustomizeHome, btnPatch, btnBrowseApp, btnSaveApp, btnRunSaved, btnPinToHome, btnDelSaved, btnSrvRestartXray, btnSrvToggleSys, btnSrvTogglePac, btnSrvPatch, btnSrvToggleTun, btnSrvRefresh, btnCheckUpdate, btnClearEnv, btnSetAdd, btnSetDel, btnSetTest, btnSetCancel, btnSetDebug, btnDbgBack, btnDbgRefresh, btnDbgOpenLog };
             foreach (var b in secButtons) StyleSecondaryButton(b);
+
+            if (btnWinMin != null)
+            {
+                btnWinMin.Fill = _p.bg;
+                btnWinMin.Hover = _p.elevated;
+                btnWinMin.Pressed = _p.secondaryPressed;
+                btnWinMin.BorderWidth = 0;
+                btnWinMin.ForeColor = _p.muted;
+                btnWinMin.Invalidate();
+            }
+            if (btnWinClose != null)
+            {
+                btnWinClose.Fill = _p.bg;
+                btnWinClose.Hover = _p.err;
+                btnWinClose.Pressed = Color.FromArgb(185, 28, 28);
+                btnWinClose.BorderWidth = 0;
+                btnWinClose.ForeColor = _p.muted;
+                btnWinClose.Invalidate();
+            }
 
             foreach (var hb in _homeActionButtons)
             {
