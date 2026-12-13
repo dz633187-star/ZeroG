@@ -920,7 +920,16 @@ namespace AntigravityProxyApp
                 "      h == \"ssl.gstatic.com\" || h == \"www.gstatic.com\" || h == \"fonts.gstatic.com\" || h == \"lh3.googleusercontent.com\" ||\n" +
                 "      h == \"antigravity.google\" || dnsDomainIs(h, \".antigravity.google\") ||\n" +
                 "      h == \"aistudio.google.com\" || h == \"makersuite.google.com\" || h == \"gemini.google.com\" ||\n" +
-                "      h == \"cloudcode-pa.googleapis.com\" || h == \"daily-cloudcode-pa.googleapis.com\" || h == \"generativelanguage.googleapis.com\") {\n" +
+                "      h == \"cloudcode-pa.googleapis.com\" || h == \"daily-cloudcode-pa.googleapis.com\" || h == \"generativelanguage.googleapis.com\" ||\n" +
+                "      h == \"chatgpt.com\" || dnsDomainIs(h, \".chatgpt.com\") ||\n" +
+                "      h == \"openai.com\" || dnsDomainIs(h, \".openai.com\") ||\n" +
+                "      h == \"oaistatic.com\" || dnsDomainIs(h, \".oaistatic.com\") ||\n" +
+                "      h == \"oaiusercontent.com\" || dnsDomainIs(h, \".oaiusercontent.com\") ||\n" +
+                "      h == \"sora.com\" || dnsDomainIs(h, \".sora.com\") ||\n" +
+                "      h == \"cdn.auth0.com\" || h == \"challenges.cloudflare.com\" ||\n" +
+                "      h == \"arkoselabs.com\" || dnsDomainIs(h, \".arkoselabs.com\") ||\n" +
+                "      h == \"featuregates.org\" || dnsDomainIs(h, \".featuregates.org\") ||\n" +
+                "      h == \"statsigapi.net\" || dnsDomainIs(h, \".statsigapi.net\")) {\n" +
                 "    return \"PROXY 127.0.0.1:10809; DIRECT\";\n" +
                 "  }\n" +
                 "  return \"DIRECT\";\n" +
@@ -1581,7 +1590,17 @@ namespace AntigravityProxyApp
             }
 
             if (s.customApps == null) s.customApps = new List<CustomAppItem>();
-            if (s.homeButtons == null || s.homeButtons.Count == 0) s.homeButtons = GetDefaultHomeButtons();
+            if (s.homeButtons == null || s.homeButtons.Count == 0)
+            {
+                s.homeButtons = GetDefaultHomeButtons();
+            }
+            else if (!s.homeButtons.Exists(b => b != null && string.Equals(b.id, "chatgpt", StringComparison.OrdinalIgnoreCase)))
+            {
+                var cg = new HomeButtonItem { id = "chatgpt", label = "ChatGPT (Web)", visible = true, primary = false };
+                int aiIdx = s.homeButtons.FindIndex(b => b != null && string.Equals(b.id, "aistudio", StringComparison.OrdinalIgnoreCase));
+                if (aiIdx >= 0) s.homeButtons.Insert(aiIdx + 1, cg);
+                else s.homeButtons.Add(cg);
+            }
             if (!s.showPatchCard.HasValue) s.showPatchCard = true;
             if (!s.authBrowserProxy.HasValue) s.authBrowserProxy = true;
 
@@ -1600,6 +1619,7 @@ namespace AntigravityProxyApp
             {
                 new HomeButtonItem { id = "antigravity", label = "Запустить Antigravity", visible = true, primary = true },
                 new HomeButtonItem { id = "aistudio", label = "AI Studio (Web)", visible = true, primary = false },
+                new HomeButtonItem { id = "chatgpt", label = "ChatGPT (Web)", visible = true, primary = false },
                 new HomeButtonItem { id = "telegram", label = "Telegram (SOCKS5)", visible = true, primary = false },
                 new HomeButtonItem { id = "opencode_gui", label = "OpenCode GUI", visible = true, primary = false },
                 new HomeButtonItem { id = "opencode_cli", label = "OpenCode CLI", visible = true, primary = false }
@@ -4654,7 +4674,7 @@ namespace AntigravityProxyApp
             AddServiceRow(cardSrvList, 10, "Локальный Xray (HTTP :10809)", out dotSrvHttp, out lblSrvHttp, out lblSrvHttpVal, btnSrvRestartXray);
             AddServiceRow(cardSrvList, 54, "Локальный Xray (SOCKS5 :10808)", out dotSrvSocks, out lblSrvSocks, out lblSrvSocksVal);
             AddServiceRow(cardSrvList, 98, "Системный прокси Windows", out dotSrvSys, out lblSrvSys, out lblSrvSysVal, btnSrvToggleSys);
-            AddServiceRow(cardSrvList, 142, "Браузер для входа (Google PAC)", out dotSrvPac, out lblSrvPac, out lblSrvPacVal, btnSrvTogglePac);
+            AddServiceRow(cardSrvList, 142, "Браузер для входа (Google / ChatGPT)", out dotSrvPac, out lblSrvPac, out lblSrvPacVal, btnSrvTogglePac);
             AddServiceRow(cardSrvList, 186, "AGDNS (Локальный DoH :53)", out dotSrvDns, out lblSrvDns, out lblSrvDnsVal);
             AddServiceRow(cardSrvList, 230, "Патч Antigravity", out dotSrvPatch, out lblSrvPatch, out lblSrvPatchVal, btnSrvPatch);
             AddServiceRow(cardSrvList, 274, "VPN на всё (TUN)", out dotSrvTun, out lblSrvTun, out lblSrvTunVal, btnSrvToggleTun);
@@ -5708,6 +5728,26 @@ namespace AntigravityProxyApp
                     }
                     break;
 
+                case "chatgpt":
+                    try
+                    {
+                        string browser = AppCore.FindBrowser();
+                        if (string.IsNullOrEmpty(browser))
+                        {
+                            MessageBox.Show("Chrome или Edge не найден.", "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            return;
+                        }
+                        if (!AppCore.TestPort(10809)) AppCore.RestartXray();
+                        if (!Directory.Exists(AppCore.BrowserProfile)) Directory.CreateDirectory(AppCore.BrowserProfile);
+                        string args = string.Format("--proxy-server=http://127.0.0.1:10809 --proxy-bypass-list=\"<local>;localhost;127.0.0.1;::1;{0}\" --user-data-dir=\"{1}\" --no-first-run --no-default-browser-check https://chatgpt.com/", Environment.MachineName, AppCore.BrowserProfile);
+                        Process.Start(browser, args);
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show("Не удалось открыть браузер: " + ex.Message, "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                    break;
+
                 case "telegram":
                     try
                     {
@@ -6464,7 +6504,7 @@ namespace AntigravityProxyApp
             else if (snap.PacRunning && PacServer.IsOurAutoConfig(snap.AutoConfigUrl))
             {
                 dotSrvPac.DotColor = _p.ok;
-                lblSrvPacVal.Text = string.Format("Активен · :{0} (только Google Auth / Antigravity)", snap.PacPort);
+                lblSrvPacVal.Text = string.Format("Активен · :{0} (Google / Antigravity / ChatGPT)", snap.PacPort);
                 lblSrvPacVal.ForeColor = _p.ok;
                 btnSrvTogglePac.Text = "Выключить";
             }
