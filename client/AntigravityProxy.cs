@@ -1127,7 +1127,7 @@ namespace AntigravityProxyApp
 
     public class AppCore
     {
-        public const string AppVersion = "1.9.2";
+        public const string AppVersion = "1.9.3";
         private const string RepoOwner = "dz633187-star";
         private const string RepoName = "antigravity-proxy";
 
@@ -6387,7 +6387,32 @@ namespace AntigravityProxyApp
                 string finalArgs = args ?? "";
                 if (chromiumFlag)
                 {
-                    string flag = string.Format("--proxy-server=http://127.0.0.1:10809 --proxy-bypass-list=\"<local>;localhost;127.0.0.1;::1;{0}\"", Environment.MachineName);
+                    string exeName = Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
+                    string profDir = (exeName == "chrome" || exeName == "msedge")
+                        ? AppCore.BrowserProfile
+                        : Path.Combine(AppCore.AppRoot, "BrowserProfiles", exeName);
+                    if (!Directory.Exists(profDir)) Directory.CreateDirectory(profDir);
+                    string flag = string.Format(
+                        "--proxy-server=http://127.0.0.1:10809 --proxy-bypass-list=\"<local>;localhost;127.0.0.1;::1;{0}\" --user-data-dir=\"{1}\" --no-first-run --no-default-browser-check",
+                        Environment.MachineName, profDir);
+                    finalArgs = string.IsNullOrEmpty(finalArgs) ? flag : (flag + " " + finalArgs);
+                }
+                else if (string.Equals(Path.GetFileName(path), "firefox.exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    string ffProf = Path.Combine(AppCore.AppRoot, "BrowserProfiles", "firefox");
+                    if (!Directory.Exists(ffProf)) Directory.CreateDirectory(ffProf);
+                    string userJs =
+                        "user_pref(\"network.proxy.type\", 1);\r\n" +
+                        "user_pref(\"network.proxy.http\", \"127.0.0.1\");\r\n" +
+                        "user_pref(\"network.proxy.http_port\", 10809);\r\n" +
+                        "user_pref(\"network.proxy.ssl\", \"127.0.0.1\");\r\n" +
+                        "user_pref(\"network.proxy.ssl_port\", 10809);\r\n" +
+                        "user_pref(\"network.proxy.socks\", \"127.0.0.1\");\r\n" +
+                        "user_pref(\"network.proxy.socks_port\", 10808);\r\n" +
+                        "user_pref(\"network.proxy.socks_version\", 5);\r\n" +
+                        "user_pref(\"network.proxy.socks_remote_dns\", true);\r\n";
+                    File.WriteAllText(Path.Combine(ffProf, "user.js"), userJs, new UTF8Encoding(false));
+                    string flag = string.Format("-no-remote -profile \"{0}\"", ffProf);
                     finalArgs = string.IsNullOrEmpty(finalArgs) ? flag : (flag + " " + finalArgs);
                 }
                 AppCore.StartWithProxyEnv(path, finalArgs, Path.GetDirectoryName(path));

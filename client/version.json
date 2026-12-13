@@ -1,5 +1,5 @@
 {
-  "version": "1.9.2",
-  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.9.2/AntigravityProxy.exe",
-  "notes": "Импорт прокси из ссылки (socks5://user:pass@host:port, http://...) с автоподстановкой из буфера обмена, автопоиск установленных браузеров и добавление запуска сайта через выбранный браузер."
+  "version": "1.9.3",
+  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.9.3/AntigravityProxy.exe",
+  "notes": "Исправлен запуск сайтов через выбранный браузер: Chromium-браузеры открываются с изолированным --user-data-dir и --proxy-server, Firefox — с отдельным профилем и user.js на 127.0.0.1:10809/:10808."
 }
