@@ -1,5 +1,5 @@
 {
-  "version": "1.9.1",
-  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.9.1/AntigravityProxy.exe",
-  "notes": "Безрамочное окно со встроенными кнопками управления (свернуть/закрыть) и перетаскиванием за шапку/панель, асинхронная загрузка вкладки «Отладка» без подтормаживаний."
+  "version": "1.9.2",
+  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.9.2/AntigravityProxy.exe",
+  "notes": "Импорт прокси из ссылки (socks5://user:pass@host:port, http://...) с автоподстановкой из буфера обмена, автопоиск установленных браузеров и добавление запуска сайта через выбранный браузер."
 }
