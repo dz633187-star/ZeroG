@@ -4577,7 +4577,7 @@ namespace AntigravityProxyApp
 
         private Panel pnlRail, railDivider, railBorderRight;
         private Label lblRailVer, lblRailFooter;
-        private UiButton btnRailDebug, btnWinMin, btnWinClose;
+        private UiButton btnWinMin, btnWinClose;
 
         protected override CreateParams CreateParams
         {
@@ -4727,14 +4727,12 @@ namespace AntigravityProxyApp
             btnTabServices = new UiButton { Text = "Сервисы", Location = new Point(10, 150), Size = new Size(168, 34), Radius = 8, BorderWidth = 0 };
             railDivider = new Panel { Location = new Point(16, 198), Size = new Size(156, 1) };
             btnSettings = new UiButton { Text = "Настройки", Location = new Point(10, 210), Size = new Size(168, 34), Radius = 8, BorderWidth = 0 };
-            btnRailDebug = new UiButton { Text = "Отладка", Location = new Point(10, 248), Size = new Size(168, 34), Radius = 8, BorderWidth = 0 };
 
             pnlRail.Controls.Add(btnTabHome);
             pnlRail.Controls.Add(btnTabApps);
             pnlRail.Controls.Add(btnTabServices);
             pnlRail.Controls.Add(railDivider);
             pnlRail.Controls.Add(btnSettings);
-            pnlRail.Controls.Add(btnRailDebug);
 
             lblRailFooter = new Label
             {
@@ -4809,12 +4807,6 @@ namespace AntigravityProxyApp
             BuildSettingsTab();
             BuildDebugTab();
             WireEvents();
-            btnRailDebug.Click += (s, e) =>
-            {
-                _returnTab = (_activeTab >= 0 && _activeTab <= 2) ? _activeTab : 0;
-                SwitchTab(4);
-                LoadDebugReportAsync();
-            };
         }
 
         private void BuildHomeTab()
@@ -4995,9 +4987,9 @@ namespace AntigravityProxyApp
             cardSrvList = new UiCard
             {
                 Location = new Point(18, 4),
-                Size = new Size(504, 318),
+                Size = new Size(504, 274),
                 Radius = 10,
-                DividersY = new[] { 50, 94, 138, 182, 226, 270 }
+                DividersY = new[] { 50, 94, 138, 182, 226 }
             };
             pnlServices.Controls.Add(cardSrvList);
 
@@ -5011,11 +5003,10 @@ namespace AntigravityProxyApp
             AddServiceRow(cardSrvList, 54, "Локальный Xray (SOCKS5 :10808)", out dotSrvSocks, out lblSrvSocks, out lblSrvSocksVal);
             AddServiceRow(cardSrvList, 98, "Системный прокси Windows", out dotSrvSys, out lblSrvSys, out lblSrvSysVal, btnSrvToggleSys);
             AddServiceRow(cardSrvList, 142, "Браузер для входа (Google / ChatGPT)", out dotSrvPac, out lblSrvPac, out lblSrvPacVal, btnSrvTogglePac);
-            AddServiceRow(cardSrvList, 186, "AGDNS (Локальный DoH :53)", out dotSrvDns, out lblSrvDns, out lblSrvDnsVal);
-            AddServiceRow(cardSrvList, 230, "Патч Antigravity", out dotSrvPatch, out lblSrvPatch, out lblSrvPatchVal, btnSrvPatch);
-            AddServiceRow(cardSrvList, 274, "VPN на всё (TUN)", out dotSrvTun, out lblSrvTun, out lblSrvTunVal, btnSrvToggleTun);
+            AddServiceRow(cardSrvList, 186, "Патч Antigravity", out dotSrvPatch, out lblSrvPatch, out lblSrvPatchVal, btnSrvPatch);
+            AddServiceRow(cardSrvList, 230, "VPN на всё (TUN)", out dotSrvTun, out lblSrvTun, out lblSrvTunVal, btnSrvToggleTun);
 
-            cardSrvProcs = new UiCard { Location = new Point(18, 330), Size = new Size(504, 90), Radius = 10 };
+            cardSrvProcs = new UiCard { Location = new Point(18, 286), Size = new Size(504, 90), Radius = 10 };
             pnlServices.Controls.Add(cardSrvProcs);
 
             dotSrvProcs = new UiStatusDot { Location = new Point(16, 16), Size = new Size(14, 14) };
@@ -5054,19 +5045,8 @@ namespace AntigravityProxyApp
             cardSrvProcs.Controls.Add(lblSrvConflict);
             cardSrvProcs.Controls.Add(btnClearEnv);
 
-            btnSrvRefresh = new UiButton { Text = "Обновить статусы", Location = new Point(18, 430), Size = new Size(164, 34), Radius = 7 };
-            btnCheckUpdate = new UiButton { Text = "Проверить обновления", Location = new Point(190, 430), Size = new Size(184, 34), Radius = 7 };
-            lblVersion = new Label
-            {
-                Text = "v" + AppCore.AppVersion,
-                Location = new Point(386, 437),
-                Size = new Size(136, 20),
-                Font = new Font("Consolas", 8.5f),
-                TextAlign = ContentAlignment.MiddleRight
-            };
+            btnSrvRefresh = new UiButton { Text = "Обновить статусы", Location = new Point(18, 388), Size = new Size(164, 34), Radius = 7 };
             pnlServices.Controls.Add(btnSrvRefresh);
-            pnlServices.Controls.Add(btnCheckUpdate);
-            pnlServices.Controls.Add(lblVersion);
         }
 
         private void BuildSettingsTab()
@@ -5151,45 +5131,69 @@ namespace AntigravityProxyApp
             };
             cardSetProfile.Controls.Add(lblSetNote);
 
-            cardSetOpts = new UiCard { Location = new Point(18, 316), Size = new Size(504, 90), Radius = 10 };
+            cardSetOpts = new UiCard { Location = new Point(18, 316), Size = new Size(504, 94), Radius = 10 };
             pnlSettings.Controls.Add(cardSetOpts);
 
             lblSetOptsTitle = new Label
             {
-                Text = "Поведение и браузер",
+                Text = "Поведение и обновления",
                 Location = new Point(16, 10),
-                Size = new Size(240, 18),
+                Size = new Size(260, 18),
                 Font = UiFonts.Semibold925
+            };
+            lblVersion = new Label
+            {
+                Text = "Версия: v" + AppCore.AppVersion,
+                Location = new Point(340, 10),
+                Size = new Size(148, 18),
+                Font = new Font("Consolas", 8.25f),
+                TextAlign = ContentAlignment.MiddleRight
             };
             chkSetAutoUpdate = new CheckBox
             {
                 Text = "Проверять обновления автоматически при запуске",
-                Location = new Point(16, 34),
+                Location = new Point(16, 36),
                 Size = new Size(470, 22)
             };
             chkSetAuthPac = new CheckBox
             {
-                Text = "Проксировать вход в Google в браузере (PAC для Auth)",
-                Location = new Point(16, 58),
+                Text = "Проксировать вход в Google / ChatGPT в браузере (PAC)",
+                Location = new Point(16, 62),
                 Size = new Size(470, 22)
             };
             cardSetOpts.Controls.Add(lblSetOptsTitle);
+            cardSetOpts.Controls.Add(lblVersion);
             cardSetOpts.Controls.Add(chkSetAutoUpdate);
             cardSetOpts.Controls.Add(chkSetAuthPac);
 
             btnSetSave = new UiButton
             {
                 Text = "Сохранить изменения",
-                Location = new Point(18, 418),
-                Size = new Size(192, 38),
+                Location = new Point(18, 420),
+                Size = new Size(182, 36),
                 Radius = 7,
                 Font = UiFonts.Semibold925
             };
-            btnSetCancel = new UiButton { Text = "Назад", Location = new Point(220, 418), Size = new Size(106, 38), Radius = 7, IconKind = UiIconKind.ArrowLeft };
-            btnSetDebug = new UiButton { Text = "Отладка", Location = new Point(394, 418), Size = new Size(128, 38), Radius = 7 };
+            btnCheckUpdate = new UiButton
+            {
+                Text = "Проверить обновления",
+                Location = new Point(210, 420),
+                Size = new Size(176, 36),
+                Radius = 7
+            };
+            btnSetDebug = new UiButton
+            {
+                Text = "Отладка",
+                Location = new Point(396, 420),
+                Size = new Size(126, 36),
+                Radius = 7
+            };
+            // Hidden legacy cancel button kept non-null for existing theme refs
+            btnSetCancel = new UiButton { Text = "Назад", Location = new Point(-200, -200), Size = new Size(10, 10), Visible = false };
             pnlSettings.Controls.Add(btnSetSave);
-            pnlSettings.Controls.Add(btnSetCancel);
+            pnlSettings.Controls.Add(btnCheckUpdate);
             pnlSettings.Controls.Add(btnSetDebug);
+            pnlSettings.Controls.Add(btnSetCancel);
         }
 
         private void BuildDebugTab()
@@ -6560,11 +6564,11 @@ namespace AntigravityProxyApp
 
         private void StyleTabs()
         {
-            UiButton[] navItems = { btnTabHome, btnTabApps, btnTabServices, btnSettings, btnRailDebug };
+            UiButton[] navItems = { btnTabHome, btnTabApps, btnTabServices, btnSettings };
             for (int i = 0; i < navItems.Length; i++)
             {
                 if (navItems[i] == null) continue;
-                bool active = (i == _activeTab);
+                bool active = (i == _activeTab) || (i == 3 && _activeTab == 4);
                 if (active)
                 {
                     navItems[i].Fill = _p.card;
@@ -6643,10 +6647,10 @@ namespace AntigravityProxyApp
                 c.BackColor = _p.card;
             }
 
-            Label[] inkLabels = { lblTitle, lblStatus, lblLaunchTitle, lblRunTitle, lblSavedTitle, lblSrvHttp, lblSrvSocks, lblSrvSys, lblSrvPac, lblSrvDns, lblSrvPatch, lblSrvTun, lblSrvProcsTitle, lblSetTitle, lblSetOptsTitle, lblDbgTitle };
+            Label[] inkLabels = { lblTitle, lblStatus, lblLaunchTitle, lblRunTitle, lblSavedTitle, lblSrvHttp, lblSrvSocks, lblSrvSys, lblSrvPac, lblSrvPatch, lblSrvTun, lblSrvProcsTitle, lblSetTitle, lblSetOptsTitle, lblDbgTitle };
             foreach (var l in inkLabels) { l.ForeColor = _p.ink; l.BackColor = Color.Transparent; }
 
-            Label[] mutedLabels = { lblHeaderStatus, lblDetail, lblNodeMeta, lblPatch, lblApp, lblRunPath, lblRunArgs, lblRunFeedback, lblSrvHttpVal, lblSrvSocksVal, lblSrvSysVal, lblSrvPacVal, lblSrvDnsVal, lblSrvPatchVal, lblSrvTunVal, lblSrvProcsVal, lblSrvConflict, lblVersion, lblSetNote, lblSetName, lblSetProto, lblSetH, lblSetPt, lblSetU, lblSetPw };
+            Label[] mutedLabels = { lblHeaderStatus, lblDetail, lblNodeMeta, lblPatch, lblApp, lblRunPath, lblRunArgs, lblRunFeedback, lblSrvHttpVal, lblSrvSocksVal, lblSrvSysVal, lblSrvPacVal, lblSrvPatchVal, lblSrvTunVal, lblSrvProcsVal, lblSrvConflict, lblVersion, lblSetNote, lblSetName, lblSetProto, lblSetH, lblSetPt, lblSetU, lblSetPw };
             foreach (var l in mutedLabels) { l.ForeColor = _p.muted; l.BackColor = Color.Transparent; }
             lblDbgCopied.ForeColor = _p.ok;
             lblDbgCopied.BackColor = Color.Transparent;
@@ -7134,20 +7138,6 @@ namespace AntigravityProxyApp
                 lblSrvPacVal.Text = "Выключен (браузер открывает вход напрямую)";
                 lblSrvPacVal.ForeColor = _p.muted;
                 btnSrvTogglePac.Text = "Включить";
-            }
-
-            // 4. AGDNS
-            if (snap.AgdnsUp)
-            {
-                dotSrvDns.DotColor = _p.ok;
-                lblSrvDnsVal.Text = "Работает · 127.0.0.1:53 (DoH)";
-                lblSrvDnsVal.ForeColor = _p.ok;
-            }
-            else
-            {
-                dotSrvDns.DotColor = _p.muted;
-                lblSrvDnsVal.Text = "Не запущен (используется системный DNS)";
-                lblSrvDnsVal.ForeColor = _p.muted;
             }
 
             // 5. Patch
