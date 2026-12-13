@@ -825,6 +825,10 @@ namespace AntigravityProxyApp
 
     public class UiListBox : ListBox
     {
+        [DllImport("user32.dll")]
+        private static extern bool ShowScrollBar(IntPtr hWnd, int wBar, bool bShow);
+        private const int SB_BOTH = 3;
+
         public Color ItemBackColor { get; set; }
         public Color ItemForeColor { get; set; }
         public Color SelectedItemBackColor { get; set; }
@@ -841,6 +845,19 @@ namespace AntigravityProxyApp
             SelectedItemBackColor = Color.FromArgb(30, 48, 52);
             SelectedItemForeColor = Color.White;
             SubTextColor = Color.FromArgb(139, 149, 165);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x0083) // WM_NCCALCSIZE: hide native white scrollbar
+            {
+                ShowScrollBar(Handle, SB_BOTH, false);
+            }
+            base.WndProc(ref m);
+            if (m.Msg == 0x000F || m.Msg == 0x0005 || m.Msg == 0x0115 || m.Msg == 0x020A)
+            {
+                ShowScrollBar(Handle, SB_BOTH, false);
+            }
         }
 
         protected override void OnDrawItem(DrawItemEventArgs e)
@@ -1127,7 +1144,7 @@ namespace AntigravityProxyApp
 
     public class AppCore
     {
-        public const string AppVersion = "1.9.4";
+        public const string AppVersion = "2.0.0";
         private const string RepoOwner = "dz633187-star";
         private const string RepoName = "antigravity-proxy";
 
@@ -1158,6 +1175,62 @@ namespace AntigravityProxyApp
                 }
             }
             catch { return false; }
+        }
+
+        private const string AutostartRegKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string AutostartValueName = "AntigravityProxy";
+
+        public static bool GetAutostartEnabled()
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(AutostartRegKey))
+                {
+                    return k != null && !string.IsNullOrEmpty(k.GetValue(AutostartValueName) as string);
+                }
+            }
+            catch { return false; }
+        }
+
+        public static void SetAutostartEnabled(bool enable)
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(AutostartRegKey, true))
+                {
+                    if (k == null) return;
+                    if (enable)
+                    {
+                        string exe = Application.ExecutablePath;
+                        k.SetValue(AutostartValueName, "\"" + exe + "\" --minimized", RegistryValueKind.String);
+                    }
+                    else
+                    {
+                        k.DeleteValue(AutostartValueName, false);
+                    }
+                }
+            }
+            catch (Exception ex) { Log("SetAutostartEnabled: " + ex.Message); }
+        }
+
+        public static int CountProxyConnections()
+        {
+            try
+            {
+                int count = 0;
+                var conns = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpConnections();
+                foreach (var c in conns)
+                {
+                    if (c.State == TcpState.Established &&
+                        (c.RemoteEndPoint.Port == 10809 || c.RemoteEndPoint.Port == 10808) &&
+                        IPAddress.IsLoopback(c.RemoteEndPoint.Address))
+                    {
+                        count++;
+                    }
+                }
+                return count;
+            }
+            catch { return 0; }
         }
 
         public static bool TestTunActive()
@@ -4625,7 +4698,8 @@ namespace AntigravityProxyApp
         private TextBox tbSetName, tbSetH, tbSetPt, tbSetU, tbSetPw;
 
         // Tab 1: Any App Launcher — wait, put Embedded Settings fields properly
-        private CheckBox chkSetAutoUpdate, chkSetAuthPac;
+        private CheckBox chkSetAutoUpdate, chkSetAuthPac, chkSetAutostart;
+        private UiButton btnSetExport, btnSetImport;
         private Label lblSetTitle, lblSetNote, lblSetName, lblSetProto, lblSetH, lblSetPt, lblSetU, lblSetPw, lblSetOptsTitle;
 
         // Embedded Debug (Tab 4)
@@ -4658,7 +4732,7 @@ namespace AntigravityProxyApp
         private UiCard cardNode, cardLaunch, cardSys;
         private UiStatusDot dotNode;
         private Label lblStatus, lblDetail, lblNodeMeta, lblLaunchTitle;
-        private UiButton btnStatus, btnSpeed, btnCustomizeHome;
+        private UiButton btnStatus, btnSpeed, btnAutoProxy, btnCustomizeHome;
         private UiComboBox cbActiveProxy;
         private List<UiButton> _homeActionButtons = new List<UiButton>();
         private UiStatusDot dotPatch;
@@ -4694,9 +4768,12 @@ namespace AntigravityProxyApp
         private TrayStatus _lastTrayStatus = TrayStatus.Unknown;
         private System.Windows.Forms.Timer _trayTimer;
 
-        public MainForm(bool enableTunOnStart = false)
+        private bool _startMinimized = false;
+
+        public MainForm(bool enableTunOnStart = false, bool startMinimized = false)
         {
             if (enableTunOnStart) AppCore.TunEnabled = true;
+            _startMinimized = startMinimized;
             Text = "Antigravity Proxy";
             ClientSize = new Size(736, 540);
             StartPosition = FormStartPosition.CenterScreen;
@@ -4731,7 +4808,15 @@ namespace AntigravityProxyApp
 
             Shown += async (s, e) =>
             {
-                Activate();
+                if (_startMinimized)
+                {
+                    Hide();
+                    if (notifyIcon != null) notifyIcon.Visible = true;
+                }
+                else
+                {
+                    Activate();
+                }
                 UpdatePatch();
                 await Task.Run(() =>
                 {
@@ -4903,11 +4988,13 @@ namespace AntigravityProxyApp
             cardNode.Controls.Add(lblDetail);
             cardNode.Controls.Add(lblNodeMeta);
 
-            btnStatus = new UiButton { Text = "Обновить", Location = new Point(16, 92), Size = new Size(96, 28), Radius = 6, IconKind = UiIconKind.Refresh };
-            btnSpeed = new UiButton { Text = "Скорость", Location = new Point(118, 92), Size = new Size(96, 28), Radius = 6, IconKind = UiIconKind.Bolt };
-            cbActiveProxy = new UiComboBox { Location = new Point(220, 92), Size = new Size(268, 28), DropDownWidth = 300, Font = new Font("Segoe UI", 9f) };
+            btnStatus = new UiButton { Text = "Обновить", Location = new Point(16, 92), Size = new Size(88, 28), Radius = 6, IconKind = UiIconKind.Refresh };
+            btnSpeed = new UiButton { Text = "Скорость", Location = new Point(110, 92), Size = new Size(84, 28), Radius = 6, IconKind = UiIconKind.Bolt };
+            btnAutoProxy = new UiButton { Text = "Лучший", Location = new Point(200, 92), Size = new Size(68, 28), Radius = 6 };
+            cbActiveProxy = new UiComboBox { Location = new Point(274, 92), Size = new Size(214, 28), DropDownWidth = 300, Font = new Font("Segoe UI", 9f) };
             cardNode.Controls.Add(btnStatus);
             cardNode.Controls.Add(btnSpeed);
+            cardNode.Controls.Add(btnAutoProxy);
             cardNode.Controls.Add(cbActiveProxy);
 
             // Card 2: Quick Launchers (dynamic / customizable)
@@ -5212,24 +5299,26 @@ namespace AntigravityProxyApp
             };
             cardSetProfile.Controls.Add(lblSetNote);
 
-            cardSetOpts = new UiCard { Location = new Point(18, 316), Size = new Size(504, 94), Radius = 10 };
+            cardSetOpts = new UiCard { Location = new Point(18, 316), Size = new Size(504, 112), Radius = 10 };
             pnlSettings.Controls.Add(cardSetOpts);
 
             lblSetOptsTitle = new Label
             {
                 Text = "Поведение и обновления",
                 Location = new Point(16, 10),
-                Size = new Size(260, 18),
+                Size = new Size(240, 18),
                 Font = UiFonts.Semibold925
             };
             lblVersion = new Label
             {
-                Text = "Версия: v" + AppCore.AppVersion,
-                Location = new Point(340, 10),
-                Size = new Size(148, 18),
+                Text = "v" + AppCore.AppVersion,
+                Location = new Point(260, 10),
+                Size = new Size(68, 18),
                 Font = new Font("Consolas", 8.25f),
                 TextAlign = ContentAlignment.MiddleRight
             };
+            btnSetExport = new UiButton { Text = "Экспорт", Location = new Point(338, 7), Size = new Size(72, 24), Radius = 6, Font = new Font("Segoe UI", 8f) };
+            btnSetImport = new UiButton { Text = "Импорт", Location = new Point(416, 7), Size = new Size(72, 24), Radius = 6, Font = new Font("Segoe UI", 8f) };
             chkSetAutoUpdate = new CheckBox
             {
                 Text = "Проверять обновления автоматически при запуске",
@@ -5239,18 +5328,28 @@ namespace AntigravityProxyApp
             chkSetAuthPac = new CheckBox
             {
                 Text = "Проксировать вход в Google / ChatGPT в браузере (PAC)",
-                Location = new Point(16, 62),
+                Location = new Point(16, 60),
                 Size = new Size(470, 22)
+            };
+            chkSetAutostart = new CheckBox
+            {
+                Text = "Запускать вместе с Windows (свёрнутым в трей)",
+                Location = new Point(16, 84),
+                Size = new Size(470, 22),
+                Checked = AppCore.GetAutostartEnabled()
             };
             cardSetOpts.Controls.Add(lblSetOptsTitle);
             cardSetOpts.Controls.Add(lblVersion);
+            cardSetOpts.Controls.Add(btnSetExport);
+            cardSetOpts.Controls.Add(btnSetImport);
             cardSetOpts.Controls.Add(chkSetAutoUpdate);
             cardSetOpts.Controls.Add(chkSetAuthPac);
+            cardSetOpts.Controls.Add(chkSetAutostart);
 
             btnSetSave = new UiButton
             {
                 Text = "Сохранить изменения",
-                Location = new Point(18, 420),
+                Location = new Point(18, 438),
                 Size = new Size(182, 36),
                 Radius = 7,
                 Font = UiFonts.Semibold925
@@ -5258,14 +5357,14 @@ namespace AntigravityProxyApp
             btnCheckUpdate = new UiButton
             {
                 Text = "Проверить обновления",
-                Location = new Point(210, 420),
+                Location = new Point(210, 438),
                 Size = new Size(176, 36),
                 Radius = 7
             };
             btnSetDebug = new UiButton
             {
                 Text = "Отладка",
-                Location = new Point(396, 420),
+                Location = new Point(396, 438),
                 Size = new Size(126, 36),
                 Radius = 7
             };
@@ -5945,6 +6044,117 @@ namespace AntigravityProxyApp
                 {
                     btnSpeed.Enabled = true;
                     btnSpeed.Text = "Скорость";
+                }
+            };
+
+            btnAutoProxy.Click += async (s, e) =>
+            {
+                if (_settings.proxies == null || _settings.proxies.Count == 0) return;
+                btnAutoProxy.Enabled = false;
+                btnAutoProxy.Text = "…";
+                lblStatus.Text = "Поиск самого быстрого прокси…";
+                lblStatus.ForeColor = _p.warn;
+
+                var list = _settings.proxies;
+                int bestIdx = -1;
+                int bestPing = int.MaxValue;
+                await Task.Run(() =>
+                {
+                    var tasks = new List<Task<Tuple<int, DirectInfoResult>>>();
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        int idx = i;
+                        var p = list[i];
+                        if (string.IsNullOrEmpty(p.host)) continue;
+                        tasks.Add(Task.Run(() =>
+                        {
+                            var r = AppCore.CheckDirectProxyInfo(p.host, p.port, p.user, p.pass, p.NormalizedProtocol());
+                            return Tuple.Create(idx, r);
+                        }));
+                    }
+                    Task.WaitAll(tasks.ToArray());
+                    foreach (var t in tasks)
+                    {
+                        if (t.Result.Item2.Ok && t.Result.Item2.PingMs < bestPing)
+                        {
+                            bestPing = t.Result.Item2.PingMs;
+                            bestIdx = t.Result.Item1;
+                        }
+                    }
+                });
+
+                btnAutoProxy.Enabled = true;
+                btnAutoProxy.Text = "Лучший";
+                if (bestIdx >= 0)
+                {
+                    if (bestIdx != _settings.activeProxyIndex)
+                    {
+                        SwitchActiveProxy(bestIdx);
+                        RefreshProxyComboBox();
+                    }
+                    else
+                    {
+                        UpdateStatusAsync();
+                    }
+                }
+                else
+                {
+                    lblStatus.Text = "Нет рабочих прокси";
+                    lblStatus.ForeColor = _p.err;
+                }
+            };
+
+            chkSetAutostart.CheckedChanged += (s, e) =>
+            {
+                AppCore.SetAutostartEnabled(chkSetAutostart.Checked);
+            };
+
+            btnSetExport.Click += (s, e) =>
+            {
+                using (var sfd = new SaveFileDialog())
+                {
+                    sfd.Title = "Экспорт настроек Antigravity Proxy";
+                    sfd.Filter = "JSON (*.json)|*.json";
+                    sfd.FileName = "antigravity-proxy-settings.json";
+                    if (sfd.ShowDialog(this) == DialogResult.OK)
+                    {
+                        try
+                        {
+                            if (File.Exists(AppCore.SettingsFile))
+                                File.Copy(AppCore.SettingsFile, sfd.FileName, true);
+                            else
+                                AppCore.SaveSettings(_settings);
+                            lblSetNote.Text = "Настройки экспортированы.";
+                            lblSetNote.ForeColor = _p.ok;
+                        }
+                        catch (Exception ex) { MessageBox.Show("Ошибка экспорта: " + ex.Message, "Antigravity Proxy"); }
+                    }
+                }
+            };
+
+            btnSetImport.Click += (s, e) =>
+            {
+                using (var ofd = new OpenFileDialog())
+                {
+                    ofd.Title = "Импорт настроек Antigravity Proxy";
+                    ofd.Filter = "JSON (*.json)|*.json";
+                    if (ofd.ShowDialog(this) == DialogResult.OK)
+                    {
+                        try
+                        {
+                            File.Copy(ofd.FileName, AppCore.SettingsFile, true);
+                            _settings = AppCore.LoadSettings();
+                            _p = Palette.Get(_settings.theme);
+                            ApplyTheme();
+                            RefreshProxyComboBox();
+                            RefreshSavedAppsList();
+                            RebuildHomeLaunchers();
+                            LoadSettingsPanel();
+                            lblSetNote.Text = "Настройки импортированы и применены.";
+                            lblSetNote.ForeColor = _p.ok;
+                        }
+                        catch (Exception ex) { MessageBox.Show("Ошибка импорта: " + ex.Message, "Antigravity Proxy"); }
+                    }
                 }
             };
 
@@ -6980,6 +7190,8 @@ namespace AntigravityProxyApp
             chkSetAutoUpdate.BackColor = Color.Transparent;
             chkSetAuthPac.ForeColor = _p.muted;
             chkSetAuthPac.BackColor = Color.Transparent;
+            chkSetAutostart.ForeColor = _p.muted;
+            chkSetAutostart.BackColor = Color.Transparent;
             chkCustVisible.ForeColor = _p.ink;
             chkCustVisible.BackColor = Color.Transparent;
             chkCustPrimary.ForeColor = _p.ink;
@@ -7005,7 +7217,7 @@ namespace AntigravityProxyApp
             lbCustItems.SelectedItemBackColor = _p.accent;
             lbCustItems.SelectedItemForeColor = Color.White;
 
-            UiButton[] secButtons = { btnSettings, btnTheme, btnStatus, btnSpeed, btnCustomizeHome, btnPatch, btnBrowseApp, btnPickInstalledApp, btnSaveApp, btnRunSaved, btnPinToHome, btnDelSaved, btnAddSite, btnSrvRestartXray, btnSrvToggleSys, btnSrvTogglePac, btnSrvPatch, btnSrvToggleTun, btnSrvRefresh, btnCheckUpdate, btnClearEnv, btnSetAdd, btnSetDel, btnSetImportUri, btnSetTest, btnSetCancel, btnSetDebug, btnDbgBack, btnDbgRefresh, btnDbgOpenLog, btnCustUp, btnCustDown, btnCustAdd, btnCustDel, btnCustReset, btnCustCancel };
+            UiButton[] secButtons = { btnSettings, btnTheme, btnStatus, btnSpeed, btnAutoProxy, btnCustomizeHome, btnPatch, btnBrowseApp, btnPickInstalledApp, btnSaveApp, btnRunSaved, btnPinToHome, btnDelSaved, btnAddSite, btnSrvRestartXray, btnSrvToggleSys, btnSrvTogglePac, btnSrvPatch, btnSrvToggleTun, btnSrvRefresh, btnCheckUpdate, btnClearEnv, btnSetAdd, btnSetDel, btnSetImportUri, btnSetExport, btnSetImport, btnSetTest, btnSetCancel, btnSetDebug, btnDbgBack, btnDbgRefresh, btnDbgOpenLog, btnCustUp, btnCustDown, btnCustAdd, btnCustDel, btnCustReset, btnCustCancel };
             foreach (var b in secButtons) StyleSecondaryButton(b);
 
             if (btnWinMin != null)
@@ -7742,10 +7954,25 @@ namespace AntigravityProxyApp
                 Visible = true
             };
 
-            _trayTimer = new System.Windows.Forms.Timer { Interval = 15000 };
+            _trayTimer = new System.Windows.Forms.Timer { Interval = 5000 };
             _trayTimer.Tick += async (s, e) =>
             {
-                bool up = await Task.Run(() => AppCore.TestPort(10809, 250));
+                var info = await Task.Run(() =>
+                {
+                    bool portUp = AppCore.TestPort(10809, 250);
+                    int conns = portUp ? AppCore.CountProxyConnections() : 0;
+                    return Tuple.Create(portUp, conns);
+                });
+                bool up = info.Item1;
+                int nConns = info.Item2;
+                if (lblRailFooter != null)
+                {
+                    lblRailFooter.Text = up
+                        ? (AppCore.TunEnabled && AppCore.TestTunActive()
+                            ? string.Format("TUN активен · {0} подкл.", nConns)
+                            : string.Format("Xray :10809 · {0} подкл.", nConns))
+                        : "Xray :10809 · выкл";
+                }
                 if (!up && _lastTrayStatus != TrayStatus.Err)
                 {
                     UpdateTrayIcon(TrayStatus.Err, "Antigravity Proxy — Остановлен");
@@ -7759,12 +7986,48 @@ namespace AntigravityProxyApp
 
             var trayMenu = new ContextMenuStrip();
             var miOpen = trayMenu.Items.Add("Открыть");
+            var miProfiles = new ToolStripMenuItem("Профиль");
+            trayMenu.Items.Add(miProfiles);
+            var miSysProxy = new ToolStripMenuItem("Системный прокси");
+            var miTun = new ToolStripMenuItem("VPN на всё (TUN)");
+            trayMenu.Items.Add(miSysProxy);
+            trayMenu.Items.Add(miTun);
+            trayMenu.Items.Add(new ToolStripSeparator());
+            var miLaunchAg = trayMenu.Items.Add("Запустить Antigravity");
+            var miLaunchCodex = trayMenu.Items.Add("Запустить Codex");
+            trayMenu.Items.Add(new ToolStripSeparator());
             var miServices = trayMenu.Items.Add("Сервисы");
             var miSettings = trayMenu.Items.Add("Настройки");
             var miUpdate = trayMenu.Items.Add("Проверить обновления");
             trayMenu.Items.Add(new ToolStripSeparator());
             var miExit = trayMenu.Items.Add("Выход");
             notifyIcon.ContextMenuStrip = trayMenu;
+
+            trayMenu.Opening += (s, e) =>
+            {
+                miProfiles.DropDownItems.Clear();
+                if (_settings.proxies != null)
+                {
+                    for (int i = 0; i < _settings.proxies.Count; i++)
+                    {
+                        int idx = i;
+                        var p = _settings.proxies[i];
+                        var item = new ToolStripMenuItem(string.Format("{0} ({1})", p.name, p.NormalizedProtocol().ToUpperInvariant()))
+                        {
+                            Checked = (i == _settings.activeProxyIndex)
+                        };
+                        item.Click += (ps, pe) => { SwitchActiveProxy(idx); RefreshProxyComboBox(); };
+                        miProfiles.DropDownItems.Add(item);
+                    }
+                }
+                miSysProxy.Checked = AppCore.TestSystemProxy();
+                miTun.Checked = AppCore.TunEnabled && AppCore.TestTunActive();
+            };
+
+            miSysProxy.Click += (s, e) => { btnSysProxy.PerformClick(); };
+            miTun.Click += (s, e) => { btnVpnMode.PerformClick(); };
+            miLaunchAg.Click += (s, e) => { ExecuteHomeButton(new HomeButtonItem { id = "antigravity" }); };
+            miLaunchCodex.Click += (s, e) => { ExecuteHomeButton(new HomeButtonItem { id = "codex" }); };
 
             Action showForm = () =>
             {
@@ -7812,12 +8075,15 @@ namespace AntigravityProxyApp
         public static void Main(string[] args)
         {
             bool enableTunOnStart = false;
+            bool startMinimized = false;
             if (args != null)
             {
                 foreach (var a in args)
                 {
                     if (string.Equals(a, "--enable-tun", StringComparison.OrdinalIgnoreCase))
                         enableTunOnStart = true;
+                    if (string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase))
+                        startMinimized = true;
                 }
             }
 
@@ -7840,7 +8106,7 @@ namespace AntigravityProxyApp
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MainForm(enableTunOnStart));
+            Application.Run(new MainForm(enableTunOnStart, startMinimized));
         }
     }
 }
