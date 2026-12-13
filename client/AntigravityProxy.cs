@@ -3058,6 +3058,44 @@ namespace AntigravityProxyApp
             return "";
         }
 
+        public static void EnsureCodexProxyEnv()
+        {
+            try
+            {
+                string userDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                string codexDir = Path.Combine(userDir, ".codex");
+                if (!Directory.Exists(codexDir)) Directory.CreateDirectory(codexDir);
+                string envPath = Path.Combine(codexDir, ".env");
+
+                var keepLines = new List<string>();
+                if (File.Exists(envPath))
+                {
+                    foreach (var raw in File.ReadAllLines(envPath))
+                    {
+                        string t = raw.TrimStart();
+                        if (t.StartsWith("HTTP_PROXY=", StringComparison.OrdinalIgnoreCase) ||
+                            t.StartsWith("HTTPS_PROXY=", StringComparison.OrdinalIgnoreCase) ||
+                            t.StartsWith("ALL_PROXY=", StringComparison.OrdinalIgnoreCase) ||
+                            t.StartsWith("NO_PROXY=", StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        keepLines.Add(raw);
+                    }
+                }
+
+                keepLines.Add("HTTP_PROXY=http://127.0.0.1:10809");
+                keepLines.Add("HTTPS_PROXY=http://127.0.0.1:10809");
+                keepLines.Add("ALL_PROXY=http://127.0.0.1:10809");
+                keepLines.Add("NO_PROXY=localhost,127.0.0.1,::1," + Environment.MachineName);
+
+                File.WriteAllText(envPath, string.Join("\r\n", keepLines.ToArray()) + "\r\n", new UTF8Encoding(false));
+                Log("EnsureCodexProxyEnv: updated " + envPath);
+            }
+            catch (Exception ex)
+            {
+                Log("EnsureCodexProxyEnv: " + ex.Message);
+            }
+        }
+
         public static string FindCodexApp()
         {
             string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -5824,6 +5862,7 @@ namespace AntigravityProxyApp
                                 System.Threading.Thread.Sleep(500);
                             }
                         }
+                        AppCore.EnsureCodexProxyEnv();
                         string args = string.Format("--proxy-server=http://127.0.0.1:10809 --proxy-bypass-list=\"<local>;localhost;127.0.0.1;::1;{0}\"", Environment.MachineName);
                         AppCore.Log("Launch Codex: " + codex + " " + args);
                         AppCore.StartWithProxyEnv(codex, args, Path.GetDirectoryName(codex));
