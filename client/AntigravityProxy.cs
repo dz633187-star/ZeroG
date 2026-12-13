@@ -164,8 +164,9 @@ namespace AntigravityProxyApp
 
     public class Palette
     {
-        public Color bg, card, elevated, ink, muted, border;
+        public Color bg, rail, card, elevated, ink, muted, border;
         public Color accent, accentHover, accentPressed;
+        public Color tunActive, tunHover, tunPressed;
         public Color ok, warn, err;
         public Color secondaryFill, secondaryHover, secondaryPressed, secondaryBorder, secondaryHoverBorder, secondaryText;
         public Color inputBg, disabledFill, disabledText;
@@ -174,49 +175,57 @@ namespace AntigravityProxyApp
         {
             if (theme == "dark")
             {
-                // Obsidian Signal
+                // Precision Rail (Dark)
                 return new Palette
                 {
-                    bg = Color.FromArgb(15, 17, 21),
-                    card = Color.FromArgb(23, 26, 33),
-                    elevated = Color.FromArgb(30, 35, 45),
-                    ink = Color.FromArgb(243, 244, 246),
-                    muted = Color.FromArgb(139, 149, 165),
-                    border = Color.FromArgb(38, 44, 56),
-                    accent = Color.FromArgb(13, 148, 136),
-                    accentHover = Color.FromArgb(20, 184, 166),
-                    accentPressed = Color.FromArgb(15, 118, 110),
-                    ok = Color.FromArgb(34, 197, 94),
-                    warn = Color.FromArgb(245, 158, 11),
-                    err = Color.FromArgb(239, 68, 68),
-                    secondaryFill = Color.FromArgb(31, 36, 46),
-                    secondaryHover = Color.FromArgb(42, 49, 62),
-                    secondaryPressed = Color.FromArgb(24, 28, 36),
-                    secondaryBorder = Color.FromArgb(50, 58, 74),
-                    secondaryHoverBorder = Color.FromArgb(88, 102, 126),
-                    secondaryText = Color.FromArgb(229, 233, 240),
-                    inputBg = Color.FromArgb(19, 22, 29),
-                    disabledFill = Color.FromArgb(27, 31, 39),
-                    disabledText = Color.FromArgb(95, 104, 120)
+                    bg = Color.FromArgb(11, 15, 23),              // #0B0F17
+                    rail = Color.FromArgb(15, 20, 31),            // #0F141F
+                    card = Color.FromArgb(20, 27, 41),            // #141B29
+                    elevated = Color.FromArgb(27, 36, 54),        // #1B2436
+                    ink = Color.FromArgb(241, 245, 249),          // #F1F5F9
+                    muted = Color.FromArgb(148, 163, 184),        // #94A3B8
+                    border = Color.FromArgb(35, 46, 68),          // #232E44
+                    accent = Color.FromArgb(20, 184, 166),        // #14B8A6
+                    accentHover = Color.FromArgb(45, 212, 191),   // #2DD4BF
+                    accentPressed = Color.FromArgb(13, 148, 136), // #0D9488
+                    tunActive = Color.FromArgb(99, 102, 241),     // #6366F1
+                    tunHover = Color.FromArgb(129, 140, 248),     // #818CF8
+                    tunPressed = Color.FromArgb(79, 70, 229),     // #4F46E5
+                    ok = Color.FromArgb(34, 197, 94),             // #22C55E
+                    warn = Color.FromArgb(245, 158, 11),          // #F59E0B
+                    err = Color.FromArgb(239, 68, 68),            // #EF4444
+                    secondaryFill = Color.FromArgb(27, 36, 54),   // #1B2436
+                    secondaryHover = Color.FromArgb(35, 46, 68),  // #232E44
+                    secondaryPressed = Color.FromArgb(20, 27, 41),// #141B29
+                    secondaryBorder = Color.FromArgb(43, 56, 82),
+                    secondaryHoverBorder = Color.FromArgb(71, 85, 105),
+                    secondaryText = Color.FromArgb(226, 232, 240),
+                    inputBg = Color.FromArgb(15, 20, 31),         // #0F141F
+                    disabledFill = Color.FromArgb(20, 27, 41),
+                    disabledText = Color.FromArgb(100, 116, 139)
                 };
             }
-            // Drafting Paper
+            // Precision Rail (Light)
             return new Palette
             {
-                bg = Color.FromArgb(243, 245, 248),
-                card = Color.White,
-                elevated = Color.FromArgb(233, 237, 243),
-                ink = Color.FromArgb(17, 24, 39),
-                muted = Color.FromArgb(92, 102, 118),
-                border = Color.FromArgb(214, 221, 232),
-                accent = Color.FromArgb(15, 118, 110),
-                accentHover = Color.FromArgb(13, 148, 136),
-                accentPressed = Color.FromArgb(17, 94, 89),
-                ok = Color.FromArgb(22, 163, 74),
-                warn = Color.FromArgb(217, 119, 6),
-                err = Color.FromArgb(220, 38, 38),
+                bg = Color.FromArgb(244, 246, 250),               // #F4F6FA
+                rail = Color.FromArgb(236, 239, 245),             // #ECEFF5
+                card = Color.White,                               // #FFFFFF
+                elevated = Color.FromArgb(240, 243, 248),         // #F0F3F8
+                ink = Color.FromArgb(15, 23, 42),                 // #0F172A
+                muted = Color.FromArgb(71, 85, 105),              // #475569
+                border = Color.FromArgb(220, 226, 236),           // #DCE2EC
+                accent = Color.FromArgb(13, 148, 136),            // #0D9488
+                accentHover = Color.FromArgb(15, 118, 110),       // #0F766E
+                accentPressed = Color.FromArgb(17, 94, 89),       // #115E59
+                tunActive = Color.FromArgb(79, 70, 229),          // #4F46E5
+                tunHover = Color.FromArgb(99, 102, 241),          // #6366F1
+                tunPressed = Color.FromArgb(67, 56, 202),         // #4338CA
+                ok = Color.FromArgb(22, 163, 74),                 // #16A34A
+                warn = Color.FromArgb(217, 119, 6),               // #D97706
+                err = Color.FromArgb(220, 38, 38),                // #DC2626
                 secondaryFill = Color.FromArgb(248, 250, 252),
-                secondaryHover = Color.FromArgb(238, 242, 247),
+                secondaryHover = Color.FromArgb(236, 239, 245),
                 secondaryPressed = Color.FromArgb(226, 232, 240),
                 secondaryBorder = Color.FromArgb(203, 213, 225),
                 secondaryHoverBorder = Color.FromArgb(148, 163, 184),
@@ -538,6 +547,8 @@ namespace AntigravityProxyApp
         public Color DisabledFill { get; set; }
         public Color DisabledText { get; set; }
         public Color DotColor { get; set; }
+        public Color LeftBarColor { get; set; }
+        public bool LeftAlignText { get; set; }
         public Color FocusRingColor { get; set; }
         public UiIconKind IconKind { get; set; }
         public int BorderWidth { get; set; }
@@ -600,6 +611,15 @@ namespace AntigravityProxyApp
                     {
                         g.DrawPath(pen, path);
                     }
+                }
+            }
+
+            if (LeftBarColor.A > 0)
+            {
+                using (var bb = new SolidBrush(LeftBarColor))
+                using (var bp = UiDraw.RoundRect(new Rectangle(0, 7, 3, Math.Max(4, Height - 14)), 2))
+                {
+                    g.FillPath(bb, bp);
                 }
             }
 
@@ -4410,6 +4430,11 @@ namespace AntigravityProxyApp
         private TextBox tbDbgReport;
         private UiButton btnDbgBack, btnDbgCopy, btnDbgRefresh, btnDbgOpenLog;
 
+        // Precision Rail Sidebar
+        private Panel pnlRail, railDivider, railBorderRight;
+        private Label lblRailVer, lblRailFooter;
+        private UiButton btnRailDebug;
+
         // Tab 0: Home
         private UiCard cardNode, cardLaunch, cardSys;
         private UiStatusDot dotNode;
@@ -4442,7 +4467,7 @@ namespace AntigravityProxyApp
         {
             if (enableTunOnStart) AppCore.TunEnabled = true;
             Text = "Antigravity Proxy";
-            ClientSize = new Size(540, 588);
+            ClientSize = new Size(736, 540);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
@@ -4515,31 +4540,71 @@ namespace AntigravityProxyApp
 
         private void BuildUI()
         {
-            // === HEADER ===
+            // === PRECISION RAIL SIDEBAR ===
+            pnlRail = new Panel { Location = new Point(0, 0), Size = new Size(188, 540) };
+            railBorderRight = new Panel { Location = new Point(187, 0), Size = new Size(1, 540) };
+            Controls.Add(railBorderRight);
+            Controls.Add(pnlRail);
+
             lblTitle = new Label
             {
                 Text = "Antigravity Proxy",
-                Location = new Point(18, 12),
-                Size = new Size(220, 24),
-                Font = new Font("Segoe UI Semibold", 12.5f)
+                Location = new Point(16, 16),
+                Size = new Size(160, 22),
+                Font = new Font("Segoe UI Semibold", 11f)
             };
-            dotHeader = new UiStatusDot { Location = new Point(17, 40), Size = new Size(14, 14) };
+            lblRailVer = new Label
+            {
+                Text = "v" + AppCore.AppVersion,
+                Location = new Point(17, 38),
+                Size = new Size(120, 16),
+                Font = new Font("Consolas", 8f)
+            };
+            pnlRail.Controls.Add(lblTitle);
+            pnlRail.Controls.Add(lblRailVer);
+
+            // Hidden legacy tabBar container (kept non-null for existing theme refs)
+            tabBar = new UiCard { Location = new Point(-100, -100), Size = new Size(10, 10), Visible = false };
+            Controls.Add(tabBar);
+
+            btnTabHome = new UiButton { Text = "Главная", Location = new Point(10, 74), Size = new Size(168, 34), Radius = 8, BorderWidth = 0 };
+            btnTabApps = new UiButton { Text = "Приложения", Location = new Point(10, 112), Size = new Size(168, 34), Radius = 8, BorderWidth = 0 };
+            btnTabServices = new UiButton { Text = "Сервисы", Location = new Point(10, 150), Size = new Size(168, 34), Radius = 8, BorderWidth = 0 };
+            railDivider = new Panel { Location = new Point(16, 198), Size = new Size(156, 1) };
+            btnSettings = new UiButton { Text = "Настройки", Location = new Point(10, 210), Size = new Size(168, 34), Radius = 8, BorderWidth = 0 };
+            btnRailDebug = new UiButton { Text = "Отладка", Location = new Point(10, 248), Size = new Size(168, 34), Radius = 8, BorderWidth = 0 };
+
+            pnlRail.Controls.Add(btnTabHome);
+            pnlRail.Controls.Add(btnTabApps);
+            pnlRail.Controls.Add(btnTabServices);
+            pnlRail.Controls.Add(railDivider);
+            pnlRail.Controls.Add(btnSettings);
+            pnlRail.Controls.Add(btnRailDebug);
+
+            lblRailFooter = new Label
+            {
+                Text = "Xray :10809 / :10808",
+                Location = new Point(16, 508),
+                Size = new Size(158, 18),
+                Font = new Font("Consolas", 7.75f)
+            };
+            pnlRail.Controls.Add(lblRailFooter);
+
+            // === RIGHT TOP HEADER ===
+            dotHeader = new UiStatusDot { Location = new Point(210, 20), Size = new Size(14, 14) };
             lblHeaderStatus = new Label
             {
                 Text = "Проверка состояния…",
-                Location = new Point(34, 38),
-                Size = new Size(250, 18),
-                Font = new Font("Segoe UI", 8.5f)
+                Location = new Point(229, 18),
+                Size = new Size(340, 20),
+                Font = new Font("Segoe UI Semibold", 9.25f)
             };
-            Controls.Add(lblTitle);
             Controls.Add(dotHeader);
             Controls.Add(lblHeaderStatus);
 
-            btnUpdate = new UiButton { Text = "Обновить", Location = new Point(352, 14), Size = new Size(90, 32), Radius = 7, IconKind = UiIconKind.ArrowUp, Visible = false };
-            btnSettings = new UiButton { Text = "", Location = new Point(448, 14), Size = new Size(34, 32), Radius = 8, IconKind = UiIconKind.Gear };
-            btnTheme = new UiButton { Text = "", Location = new Point(488, 14), Size = new Size(34, 32), Radius = 8, IconKind = UiIconKind.Sun };
+            btnUpdate = new UiButton { Text = "Обновить", Location = new Point(582, 12), Size = new Size(92, 32), Radius = 8, IconKind = UiIconKind.ArrowUp, Visible = false };
+            btnTheme = new UiButton { Text = "", Location = new Point(682, 12), Size = new Size(34, 32), Radius = 8, IconKind = UiIconKind.Sun };
             Controls.Add(btnUpdate);
-            Controls.Add(btnSettings);
             Controls.Add(btnTheme);
 
             _tip = new ToolTip { InitialDelay = 300, ReshowDelay = 100 };
@@ -4547,23 +4612,12 @@ namespace AntigravityProxyApp
             _tip.SetToolTip(btnTheme, "Переключить тему");
             _tip.SetToolTip(btnUpdate, "Установить обновление");
 
-            // === SEGMENTED TAB BAR ===
-            tabBar = new UiCard { Location = new Point(18, 66), Size = new Size(504, 38), Radius = 9 };
-            Controls.Add(tabBar);
-
-            btnTabHome = new UiButton { Text = "Главная", Location = new Point(4, 4), Size = new Size(164, 30), Radius = 7, BorderWidth = 0 };
-            btnTabApps = new UiButton { Text = "Приложения", Location = new Point(170, 4), Size = new Size(164, 30), Radius = 7, BorderWidth = 0 };
-            btnTabServices = new UiButton { Text = "Сервисы", Location = new Point(336, 4), Size = new Size(164, 30), Radius = 7, BorderWidth = 0 };
-            tabBar.Controls.Add(btnTabHome);
-            tabBar.Controls.Add(btnTabApps);
-            tabBar.Controls.Add(btnTabServices);
-
             // === CONTENT CONTAINERS ===
-            pnlHome = new Panel { Location = new Point(0, 114), Size = new Size(540, 474), AutoScroll = false };
-            pnlApps = new Panel { Location = new Point(0, 114), Size = new Size(540, 474), Visible = false };
-            pnlServices = new Panel { Location = new Point(0, 114), Size = new Size(540, 474), Visible = false };
-            pnlSettings = new Panel { Location = new Point(0, 114), Size = new Size(540, 474), Visible = false };
-            pnlDebug = new Panel { Location = new Point(0, 114), Size = new Size(540, 474), Visible = false };
+            pnlHome = new Panel { Location = new Point(192, 54), Size = new Size(540, 482), AutoScroll = false };
+            pnlApps = new Panel { Location = new Point(192, 54), Size = new Size(540, 482), Visible = false };
+            pnlServices = new Panel { Location = new Point(192, 54), Size = new Size(540, 482), Visible = false };
+            pnlSettings = new Panel { Location = new Point(192, 54), Size = new Size(540, 482), Visible = false };
+            pnlDebug = new Panel { Location = new Point(192, 54), Size = new Size(540, 482), Visible = false };
             Controls.Add(pnlHome);
             Controls.Add(pnlApps);
             Controls.Add(pnlServices);
@@ -4576,6 +4630,12 @@ namespace AntigravityProxyApp
             BuildSettingsTab();
             BuildDebugTab();
             WireEvents();
+            btnRailDebug.Click += (s, e) =>
+            {
+                _returnTab = (_activeTab >= 0 && _activeTab <= 2) ? _activeTab : 0;
+                if (tbDbgReport != null) tbDbgReport.Text = AppCore.BuildDiagnosticsReport(_settings);
+                SwitchTab(4);
+            };
         }
 
         private void BuildHomeTab()
@@ -5746,17 +5806,20 @@ namespace AntigravityProxyApp
                 cardSys.Location = new Point(18, cardLaunch.Bottom + 10);
                 contentBottom = cardSys.Bottom + 14;
             }
-            int desiredPanelH = Math.Max(474, contentBottom);
+            int desiredPanelH = Math.Max(482, contentBottom);
             int maxClientH = Screen.FromControl(this).WorkingArea.Height - 60;
-            int desiredClientH = Math.Min(maxClientH, 114 + desiredPanelH);
-            if (ClientSize.Height != desiredClientH)
+            int desiredClientH = Math.Min(maxClientH, 54 + desiredPanelH);
+            if (ClientSize.Height != desiredClientH || ClientSize.Width != 736)
             {
-                ClientSize = new Size(540, desiredClientH);
-                pnlHome.Size = new Size(540, desiredClientH - 114);
-                pnlApps.Size = new Size(540, desiredClientH - 114);
-                pnlServices.Size = new Size(540, desiredClientH - 114);
-                pnlSettings.Size = new Size(540, desiredClientH - 114);
-                pnlDebug.Size = new Size(540, desiredClientH - 114);
+                ClientSize = new Size(736, desiredClientH);
+                pnlRail.Size = new Size(188, desiredClientH);
+                railBorderRight.Size = new Size(1, desiredClientH);
+                lblRailFooter.Location = new Point(16, desiredClientH - 28);
+                pnlHome.Size = new Size(540, desiredClientH - 54);
+                pnlApps.Size = new Size(540, desiredClientH - 54);
+                pnlServices.Size = new Size(540, desiredClientH - 54);
+                pnlSettings.Size = new Size(540, desiredClientH - 54);
+                pnlDebug.Size = new Size(540, desiredClientH - 54);
             }
             cardLaunch.Invalidate();
         }
@@ -6098,38 +6161,34 @@ namespace AntigravityProxyApp
 
         private void StyleTabs()
         {
-            UiButton[] tabs = { btnTabHome, btnTabApps, btnTabServices };
-            for (int i = 0; i < tabs.Length; i++)
+            UiButton[] navItems = { btnTabHome, btnTabApps, btnTabServices, btnSettings, btnRailDebug };
+            for (int i = 0; i < navItems.Length; i++)
             {
+                if (navItems[i] == null) continue;
                 bool active = (i == _activeTab);
                 if (active)
                 {
-                    tabs[i].Fill = _p.card;
-                    tabs[i].Hover = _p.card;
-                    tabs[i].Pressed = _p.card;
-                    tabs[i].ForeColor = _p.ink;
-                    tabs[i].BorderColor = _p.border;
-                    tabs[i].HoverBorderColor = _p.border;
-                    tabs[i].BorderWidth = 1;
-                    tabs[i].Font = UiFonts.Semibold9;
+                    navItems[i].Fill = _p.card;
+                    navItems[i].Hover = _p.card;
+                    navItems[i].Pressed = _p.card;
+                    navItems[i].ForeColor = _p.ink;
+                    navItems[i].BorderColor = _p.border;
+                    navItems[i].HoverBorderColor = _p.border;
+                    navItems[i].BorderWidth = 1;
+                    navItems[i].LeftBarColor = _p.accent;
+                    navItems[i].Font = UiFonts.Semibold9;
                 }
                 else
                 {
-                    tabs[i].Fill = _p.elevated;
-                    tabs[i].Hover = _p.secondaryHover;
-                    tabs[i].Pressed = _p.secondaryPressed;
-                    tabs[i].ForeColor = _p.muted;
-                    tabs[i].BorderWidth = 0;
-                    tabs[i].Font = UiFonts.Regular9;
+                    navItems[i].Fill = _p.rail;
+                    navItems[i].Hover = _p.elevated;
+                    navItems[i].Pressed = _p.secondaryPressed;
+                    navItems[i].ForeColor = _p.muted;
+                    navItems[i].BorderWidth = 0;
+                    navItems[i].LeftBarColor = Color.Transparent;
+                    navItems[i].Font = UiFonts.Regular9;
                 }
-                tabs[i].Invalidate();
-            }
-
-            if (btnSettings != null)
-            {
-                if (_activeTab == 3 || _activeTab == 4) StylePrimaryButton(btnSettings);
-                else StyleSecondaryButton(btnSettings);
-                btnSettings.Invalidate();
+                navItems[i].Invalidate();
             }
         }
 
@@ -6161,6 +6220,13 @@ namespace AntigravityProxyApp
         {
             UiDraw.ApplyWindowTheme(this, _p, _settings.theme == "dark");
             BackColor = _p.bg;
+            pnlRail.BackColor = _p.rail;
+            railBorderRight.BackColor = _p.border;
+            railDivider.BackColor = _p.border;
+            lblRailVer.ForeColor = _p.muted;
+            lblRailVer.BackColor = Color.Transparent;
+            lblRailFooter.ForeColor = _p.muted;
+            lblRailFooter.BackColor = Color.Transparent;
             pnlHome.BackColor = _p.bg;
             pnlApps.BackColor = _p.bg;
             pnlServices.BackColor = _p.bg;
@@ -6266,10 +6332,14 @@ namespace AntigravityProxyApp
         private void UpdateVpnModeButton()
         {
             bool on = AppCore.TunEnabled && AppCore.TestTunActive();
-            btnVpnMode.Text = on ? "VPN на всё: включён" : "VPN на всё: выключен";
+            btnVpnMode.Text = on ? "VPN TUN: включён" : "VPN на всё (TUN)";
             if (on)
             {
-                StylePrimaryButton(btnVpnMode);
+                btnVpnMode.Fill = _p.tunActive;
+                btnVpnMode.Hover = _p.tunHover;
+                btnVpnMode.Pressed = _p.tunPressed;
+                btnVpnMode.BorderWidth = 0;
+                btnVpnMode.ForeColor = Color.White;
                 btnVpnMode.DotColor = Color.White;
             }
             else
