@@ -3069,6 +3069,141 @@ namespace AntigravityProxyApp
             return anyChecked ? (bool?)false : null;
         }
 
+        public static bool ParseProxyUri(string raw, out ProxyItem item, out string error)
+        {
+            item = null;
+            error = "";
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                error = "Вставьте ссылку на прокси.";
+                return false;
+            }
+            string s = raw.Trim();
+
+            try
+            {
+                if (s.Contains("://"))
+                {
+                    var uri = new Uri(s);
+                    string scheme = (uri.Scheme ?? "").ToLowerInvariant();
+                    string proto = scheme.StartsWith("socks") ? "socks5" : "http";
+                    string host = uri.Host;
+                    if (string.IsNullOrEmpty(host))
+                    {
+                        error = "Не удалось определить хост.";
+                        return false;
+                    }
+                    int port = uri.Port > 0 ? uri.Port : (proto == "socks5" ? 1080 : 8000);
+                    string user = "";
+                    string pass = "";
+                    if (!string.IsNullOrEmpty(uri.UserInfo))
+                    {
+                        int colon = uri.UserInfo.IndexOf(':');
+                        if (colon >= 0)
+                        {
+                            user = Uri.UnescapeDataString(uri.UserInfo.Substring(0, colon));
+                            pass = Uri.UnescapeDataString(uri.UserInfo.Substring(colon + 1));
+                        }
+                        else
+                        {
+                            user = Uri.UnescapeDataString(uri.UserInfo);
+                        }
+                    }
+                    item = new ProxyItem
+                    {
+                        name = proto.ToUpperInvariant() + " " + host,
+                        protocol = proto == "socks5" ? "socks" : "http",
+                        host = host,
+                        port = port.ToString(),
+                        user = user,
+                        pass = pass
+                    };
+                    return true;
+                }
+
+                // Fallback: host:port[:user:pass]
+                string[] parts = s.Split(':');
+                if (parts.Length >= 2)
+                {
+                    int pt;
+                    if (int.TryParse(parts[1].Trim(), out pt) && pt > 0 && pt <= 65535)
+                    {
+                        string host = parts[0].Trim();
+                        string user = parts.Length >= 3 ? parts[2].Trim() : "";
+                        string pass = parts.Length >= 4 ? string.Join(":", parts, 3, parts.Length - 3).Trim() : "";
+                        item = new ProxyItem
+                        {
+                            name = "HTTP " + host,
+                            protocol = "http",
+                            host = host,
+                            port = pt.ToString(),
+                            user = user,
+                            pass = pass
+                        };
+                        return true;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                error = "Ошибка разбора ссылки: " + ex.Message;
+                return false;
+            }
+
+            error = "Неверный формат. Пример: socks5://user:pass@1.2.3.4:8000";
+            return false;
+        }
+
+        public static List<KeyValuePair<string, string>> FindInstalledBrowsers()
+        {
+            var result = new List<KeyValuePair<string, string>>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            string pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+
+            var candidates = new[]
+            {
+                new KeyValuePair<string, string>("Google Chrome", Path.Combine(pf, @"Google\Chrome\Application\chrome.exe")),
+                new KeyValuePair<string, string>("Google Chrome", Path.Combine(pf86, @"Google\Chrome\Application\chrome.exe")),
+                new KeyValuePair<string, string>("Google Chrome", Path.Combine(local, @"Google\Chrome\Application\chrome.exe")),
+                new KeyValuePair<string, string>("Microsoft Edge", Path.Combine(pf86, @"Microsoft\Edge\Application\msedge.exe")),
+                new KeyValuePair<string, string>("Microsoft Edge", Path.Combine(pf, @"Microsoft\Edge\Application\msedge.exe")),
+                new KeyValuePair<string, string>("Brave", Path.Combine(pf, @"BraveSoftware\Brave-Browser\Application\brave.exe")),
+                new KeyValuePair<string, string>("Brave", Path.Combine(local, @"BraveSoftware\Brave-Browser\Application\brave.exe")),
+                new KeyValuePair<string, string>("Яндекс Браузер", Path.Combine(local, @"Yandex\YandexBrowser\Application\browser.exe")),
+                new KeyValuePair<string, string>("Яндекс Браузер", Path.Combine(pf86, @"Yandex\YandexBrowser\Application\browser.exe")),
+                new KeyValuePair<string, string>("Opera", Path.Combine(local, @"Programs\Opera\launcher.exe")),
+                new KeyValuePair<string, string>("Opera", Path.Combine(local, @"Programs\Opera\opera.exe")),
+                new KeyValuePair<string, string>("Opera GX", Path.Combine(local, @"Programs\Opera GX\launcher.exe")),
+                new KeyValuePair<string, string>("Opera GX", Path.Combine(local, @"Programs\Opera GX\opera.exe")),
+                new KeyValuePair<string, string>("Vivaldi", Path.Combine(local, @"Vivaldi\Application\vivaldi.exe")),
+                new KeyValuePair<string, string>("Vivaldi", Path.Combine(pf, @"Vivaldi\Application\vivaldi.exe")),
+                new KeyValuePair<string, string>("Chromium", Path.Combine(local, @"Chromium\Application\chrome.exe")),
+                new KeyValuePair<string, string>("Mozilla Firefox", Path.Combine(pf, @"Mozilla Firefox\firefox.exe")),
+                new KeyValuePair<string, string>("Mozilla Firefox", Path.Combine(pf86, @"Mozilla Firefox\firefox.exe"))
+            };
+
+            foreach (var c in candidates)
+            {
+                if (!string.IsNullOrEmpty(c.Value) && File.Exists(c.Value) && seen.Add(c.Value))
+                {
+                    // Avoid duplicate labels if somehow both exist
+                    string label = c.Key;
+                    if (result.Exists(r => r.Key == label)) label = c.Key + " (" + Path.GetFileName(c.Value) + ")";
+                    result.Add(new KeyValuePair<string, string>(label, c.Value));
+                }
+            }
+            return result;
+        }
+
+        public static bool IsChromiumBrowser(string exePath)
+        {
+            if (string.IsNullOrEmpty(exePath)) return false;
+            string name = Path.GetFileName(exePath).ToLowerInvariant();
+            return name != "firefox.exe";
+        }
+
         public static string FindBrowser()
         {
             string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -4411,7 +4546,7 @@ namespace AntigravityProxyApp
         private UiInput inAppPath, inAppArgs;
         private TextBox tbAppPath, tbAppArgs;
         private CheckBox chkChromiumFlag;
-        private UiButton btnBrowseApp, btnRunAny, btnSaveApp, btnRunSaved, btnPinToHome, btnDelSaved;
+        private UiButton btnBrowseApp, btnRunAny, btnSaveApp, btnRunSaved, btnPinToHome, btnDelSaved, btnAddSite;
         private UiListBox lbSavedApps;
 
         // Embedded Settings (Tab 3)
@@ -4421,7 +4556,7 @@ namespace AntigravityProxyApp
         private bool _updatingSetCb = false;
         private UiCard cardSetProfile, cardSetOpts;
         private UiComboBox cbSetList, cbSetProto;
-        private UiButton btnSetAdd, btnSetDel, btnSetActive, btnSetTest, btnSetSave, btnSetCancel, btnSetDebug;
+        private UiButton btnSetAdd, btnSetDel, btnSetImportUri, btnSetActive, btnSetTest, btnSetSave, btnSetCancel, btnSetDebug;
         private UiInput inSetName, inSetH, inSetPt, inSetU, inSetPw;
         private TextBox tbSetName, tbSetH, tbSetPt, tbSetU, tbSetPw;
 
@@ -4797,12 +4932,21 @@ namespace AntigravityProxyApp
 
             lblSavedTitle = new Label
             {
-                Text = "Сохранённые приложения (двойной клик для запуска)",
+                Text = "Сохранённые приложения и сайты",
                 Location = new Point(16, 12),
-                Size = new Size(350, 20),
+                Size = new Size(300, 20),
                 Font = new Font("Segoe UI Semibold", 9.25f)
             };
+            btnAddSite = new UiButton
+            {
+                Text = "+ Сайт в браузере",
+                Location = new Point(332, 9),
+                Size = new Size(156, 25),
+                Radius = 6,
+                Font = new Font("Segoe UI", 8.25f)
+            };
             cardSavedApps.Controls.Add(lblSavedTitle);
+            cardSavedApps.Controls.Add(btnAddSite);
 
             lbSavedApps = new UiListBox { Location = new Point(16, 38), Size = new Size(472, 118) };
             cardSavedApps.Controls.Add(lbSavedApps);
@@ -4939,12 +5083,14 @@ namespace AntigravityProxyApp
             cbSetList = new UiComboBox
             {
                 Location = new Point(18, 28),
-                Size = new Size(310, 28),
+                Size = new Size(218, 28),
                 Font = new Font("Segoe UI", 9f)
             };
+            btnSetImportUri = new UiButton { Text = "Из ссылки", Location = new Point(242, 28), Size = new Size(88, 28), Radius = 6 };
             btnSetAdd = new UiButton { Text = "+ Добавить", Location = new Point(336, 28), Size = new Size(96, 28), Radius = 6 };
             btnSetDel = new UiButton { Text = "Удалить", Location = new Point(438, 28), Size = new Size(84, 28), Radius = 6 };
             pnlSettings.Controls.Add(cbSetList);
+            pnlSettings.Controls.Add(btnSetImportUri);
             pnlSettings.Controls.Add(btnSetAdd);
             pnlSettings.Controls.Add(btnSetDel);
 
@@ -5118,6 +5264,190 @@ namespace AntigravityProxyApp
                     SaveSettingsFields();
                     _setCurrentIdx = cbSetList.SelectedIndex;
                     LoadSettingsFields(_setCurrentIdx);
+                }
+            };
+
+            btnSetImportUri.Click += (s, e) =>
+            {
+                string prefill = "";
+                try
+                {
+                    if (Clipboard.ContainsText())
+                    {
+                        string clip = (Clipboard.GetText() ?? "").Trim();
+                        if (clip.Contains("://") || (clip.Split(':').Length >= 2 && clip.Length < 200))
+                            prefill = clip;
+                    }
+                }
+                catch { }
+
+                using (var dlg = new Form())
+                {
+                    dlg.Text = "Добавить прокси из ссылки";
+                    dlg.ClientSize = new Size(440, 146);
+                    dlg.StartPosition = FormStartPosition.CenterParent;
+                    dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                    dlg.MaximizeBox = false;
+                    dlg.MinimizeBox = false;
+                    dlg.BackColor = _p.bg;
+                    dlg.Font = UiFonts.Regular9;
+                    dlg.HandleCreated += (ds, de) => UiDraw.ApplyWindowTheme(dlg, _p, _settings.theme == "dark");
+
+                    var lbl = new Label
+                    {
+                        Text = "Формат: socks5://user:pass@host:port  или  http://user:pass@host:port",
+                        Location = new Point(16, 14),
+                        Size = new Size(408, 18),
+                        ForeColor = _p.muted,
+                        BackColor = Color.Transparent,
+                        Font = new Font("Segoe UI", 8.25f)
+                    };
+                    var inp = new UiInput { Location = new Point(16, 38), Size = new Size(408, 30) };
+                    inp.Inner.Font = new Font("Consolas", 9f);
+                    inp.Inner.Text = prefill;
+                    inp.ApplyPalette(_p);
+
+                    var lblErr = new Label
+                    {
+                        Text = "",
+                        Location = new Point(16, 72),
+                        Size = new Size(408, 18),
+                        ForeColor = _p.err,
+                        BackColor = Color.Transparent,
+                        Font = new Font("Segoe UI", 8.25f)
+                    };
+
+                    var btnOk = new UiButton { Text = "Добавить", Location = new Point(242, 98), Size = new Size(92, 32), Radius = 7 };
+                    var btnCancel = new UiButton { Text = "Отмена", Location = new Point(340, 98), Size = new Size(84, 32), Radius = 7 };
+                    StylePrimaryButton(btnOk);
+                    StyleSecondaryButton(btnCancel);
+
+                    btnOk.Click += (os, oe) =>
+                    {
+                        ProxyItem parsed;
+                        string err;
+                        if (!AppCore.ParseProxyUri(inp.Inner.Text, out parsed, out err))
+                        {
+                            lblErr.Text = err;
+                            return;
+                        }
+                        SaveSettingsFields();
+                        _setProxies.Add(parsed);
+                        _setCurrentIdx = _setProxies.Count - 1;
+                        RefreshSettingsList(_setCurrentIdx);
+                        LoadSettingsFields(_setCurrentIdx);
+                        lblSetNote.Text = "Профиль добавлен из ссылки. Нажмите «Сохранить» для применения.";
+                        lblSetNote.ForeColor = _p.ok;
+                        dlg.DialogResult = DialogResult.OK;
+                        dlg.Close();
+                    };
+                    btnCancel.Click += (cs, ce) => dlg.Close();
+                    dlg.AcceptButton = btnOk;
+                    dlg.CancelButton = btnCancel;
+                    dlg.Controls.AddRange(new Control[] { lbl, inp, lblErr, btnOk, btnCancel });
+                    dlg.ShowDialog(this);
+                }
+            };
+
+            btnAddSite.Click += (s, e) =>
+            {
+                var browsers = AppCore.FindInstalledBrowsers();
+                if (browsers.Count == 0)
+                {
+                    MessageBox.Show("На компьютере не найдено ни одного поддерживаемого браузера.", "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+
+                using (var dlg = new Form())
+                {
+                    dlg.Text = "Запуск сайта через выбранный браузер";
+                    dlg.ClientSize = new Size(440, 260);
+                    dlg.StartPosition = FormStartPosition.CenterParent;
+                    dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                    dlg.MaximizeBox = false;
+                    dlg.MinimizeBox = false;
+                    dlg.BackColor = _p.bg;
+                    dlg.Font = UiFonts.Regular9;
+                    dlg.HandleCreated += (ds, de) => UiDraw.ApplyWindowTheme(dlg, _p, _settings.theme == "dark");
+
+                    var lblN = new Label { Text = "Название (например, Claude, YouTube)", Location = new Point(16, 12), Size = new Size(408, 16), ForeColor = _p.muted, BackColor = Color.Transparent, Font = new Font("Segoe UI", 8.25f) };
+                    var inpN = new UiInput { Location = new Point(16, 30), Size = new Size(408, 28) };
+                    inpN.ApplyPalette(_p);
+
+                    var lblU = new Label { Text = "URL сайта", Location = new Point(16, 66), Size = new Size(408, 16), ForeColor = _p.muted, BackColor = Color.Transparent, Font = new Font("Segoe UI", 8.25f) };
+                    var inpU = new UiInput { Location = new Point(16, 84), Size = new Size(408, 28) };
+                    inpU.Inner.Font = new Font("Consolas", 9f);
+                    inpU.Inner.Text = "https://";
+                    inpU.ApplyPalette(_p);
+
+                    var lblB = new Label { Text = "Браузер (найдено: " + browsers.Count + ")", Location = new Point(16, 120), Size = new Size(408, 16), ForeColor = _p.muted, BackColor = Color.Transparent, Font = new Font("Segoe UI", 8.25f) };
+                    var cbB = new UiComboBox { Location = new Point(16, 138), Size = new Size(408, 28), Font = new Font("Segoe UI", 9f) };
+                    cbB.BackColor = _p.elevated; cbB.ForeColor = _p.ink; cbB.ItemBackColor = _p.elevated; cbB.ItemForeColor = _p.ink;
+                    cbB.SelectedItemBackColor = _p.accent; cbB.SelectedItemForeColor = Color.White; cbB.BorderColor = _p.secondaryBorder;
+                    foreach (var b in browsers) cbB.Items.Add(b.Key);
+                    cbB.SelectedIndex = 0;
+
+                    var chkPin = new CheckBox { Text = "Сразу добавить кнопку на главный экран", Location = new Point(16, 176), Size = new Size(340, 22), Checked = true, ForeColor = _p.ink, BackColor = Color.Transparent };
+
+                    var btnOk = new UiButton { Text = "Добавить", Location = new Point(242, 212), Size = new Size(92, 32), Radius = 7 };
+                    var btnCancel = new UiButton { Text = "Отмена", Location = new Point(340, 212), Size = new Size(84, 32), Radius = 7 };
+                    StylePrimaryButton(btnOk);
+                    StyleSecondaryButton(btnCancel);
+
+                    btnOk.Click += (os, oe) =>
+                    {
+                        string url = (inpU.Inner.Text ?? "").Trim();
+                        if (string.IsNullOrEmpty(url) || url == "https://")
+                        {
+                            MessageBox.Show("Укажите URL сайта.", "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            return;
+                        }
+                        if (!url.Contains("://")) url = "https://" + url;
+                        var chosen = browsers[cbB.SelectedIndex >= 0 ? cbB.SelectedIndex : 0];
+                        string title = (inpN.Inner.Text ?? "").Trim();
+                        if (string.IsNullOrEmpty(title))
+                        {
+                            try { title = new Uri(url).Host; } catch { title = "Сайт"; }
+                        }
+
+                        var appItem = new CustomAppItem
+                        {
+                            name = title + " (" + chosen.Key + ")",
+                            path = chosen.Value,
+                            args = url,
+                            chromiumFlag = AppCore.IsChromiumBrowser(chosen.Value)
+                        };
+                        if (_settings.customApps == null) _settings.customApps = new List<CustomAppItem>();
+                        _settings.customApps.Add(appItem);
+
+                        if (chkPin.Checked)
+                        {
+                            if (_settings.homeButtons == null) _settings.homeButtons = AppCore.GetDefaultHomeButtons();
+                            _settings.homeButtons.Add(new HomeButtonItem
+                            {
+                                id = "custom:" + Guid.NewGuid().ToString("N").Substring(0, 8),
+                                label = title,
+                                visible = true,
+                                primary = false,
+                                customPath = appItem.path,
+                                customArgs = appItem.args,
+                                chromiumFlag = appItem.chromiumFlag
+                            });
+                            RebuildHomeLaunchers();
+                        }
+
+                        AppCore.SaveSettings(_settings);
+                        RefreshSavedAppsList();
+                        lblRunFeedback.Text = "Добавлено: " + title;
+                        lblRunFeedback.ForeColor = _p.ok;
+                        dlg.DialogResult = DialogResult.OK;
+                        dlg.Close();
+                    };
+                    btnCancel.Click += (cs, ce) => dlg.Close();
+                    dlg.AcceptButton = btnOk;
+                    dlg.CancelButton = btnCancel;
+                    dlg.Controls.AddRange(new Control[] { lblN, inpN, lblU, inpU, lblB, cbB, chkPin, btnOk, btnCancel });
+                    dlg.ShowDialog(this);
                 }
             };
 
@@ -6315,7 +6645,7 @@ namespace AntigravityProxyApp
             lbSavedApps.SelectedItemBackColor = _p.accent;
             lbSavedApps.SelectedItemForeColor = Color.White;
 
-            UiButton[] secButtons = { btnSettings, btnTheme, btnStatus, btnSpeed, btnCustomizeHome, btnPatch, btnBrowseApp, btnSaveApp, btnRunSaved, btnPinToHome, btnDelSaved, btnSrvRestartXray, btnSrvToggleSys, btnSrvTogglePac, btnSrvPatch, btnSrvToggleTun, btnSrvRefresh, btnCheckUpdate, btnClearEnv, btnSetAdd, btnSetDel, btnSetTest, btnSetCancel, btnSetDebug, btnDbgBack, btnDbgRefresh, btnDbgOpenLog };
+            UiButton[] secButtons = { btnSettings, btnTheme, btnStatus, btnSpeed, btnCustomizeHome, btnPatch, btnBrowseApp, btnSaveApp, btnRunSaved, btnPinToHome, btnDelSaved, btnAddSite, btnSrvRestartXray, btnSrvToggleSys, btnSrvTogglePac, btnSrvPatch, btnSrvToggleTun, btnSrvRefresh, btnCheckUpdate, btnClearEnv, btnSetAdd, btnSetDel, btnSetImportUri, btnSetTest, btnSetCancel, btnSetDebug, btnDbgBack, btnDbgRefresh, btnDbgOpenLog };
             foreach (var b in secButtons) StyleSecondaryButton(b);
 
             if (btnWinMin != null)
