@@ -5808,6 +5808,22 @@ namespace AntigravityProxyApp
                             MessageBox.Show("Приложение Codex (OpenAI.Codex / chatgpt-desktop.exe) не найдено.", "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Information);
                             return;
                         }
+                        var existing = Process.GetProcessesByName("ChatGPT");
+                        var existingCodex = Process.GetProcessesByName("codex");
+                        if (existing.Length > 0 || existingCodex.Length > 0)
+                        {
+                            var dr = MessageBox.Show(
+                                "Codex / ChatGPT уже запущен (если он был открыт без прокси, повторный запуск не применит настройки прокси).\r\n\r\nЗакрыть текущие процессы и перезапустить через прокси?",
+                                "Перезапуск Codex через прокси",
+                                MessageBoxButtons.YesNo,
+                                MessageBoxIcon.Question);
+                            if (dr == DialogResult.Yes)
+                            {
+                                foreach (var pr in existing) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
+                                foreach (var pr in existingCodex) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
+                                System.Threading.Thread.Sleep(500);
+                            }
+                        }
                         string args = string.Format("--proxy-server=http://127.0.0.1:10809 --proxy-bypass-list=\"<local>;localhost;127.0.0.1;::1;{0}\"", Environment.MachineName);
                         AppCore.Log("Launch Codex: " + codex + " " + args);
                         AppCore.StartWithProxyEnv(codex, args, Path.GetDirectoryName(codex));
