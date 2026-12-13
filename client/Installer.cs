@@ -374,6 +374,12 @@ namespace AntigravityProxySetup
                     if (chkDesktop.Checked)
                     {
                         string desktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+                        try
+                        {
+                            string oldDesk = Path.Combine(desktop, "Antigravity Proxy.lnk");
+                            if (File.Exists(oldDesk)) File.Delete(oldDesk);
+                        }
+                        catch { }
                         CreateShortcut(Path.Combine(desktop, "ZeroG.lnk"), targetExe, targetDir, icoPath, "ZeroG");
                     }
 
@@ -381,6 +387,12 @@ namespace AntigravityProxySetup
                     if (chkStartMenu.Checked)
                     {
                         string programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+                        try
+                        {
+                            string oldProg = Path.Combine(programs, "Antigravity Proxy.lnk");
+                            if (File.Exists(oldProg)) File.Delete(oldProg);
+                        }
+                        catch { }
                         CreateShortcut(Path.Combine(programs, "ZeroG.lnk"), targetExe, targetDir, icoPath, "ZeroG");
                     }
 
