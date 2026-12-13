@@ -1250,26 +1250,58 @@ namespace AntigravityProxyApp
             return false;
         }
 
-        public static void DisableTunOnExit(ProxyItem activeProxy)
+        private static volatile bool _shutdownDone = false;
+
+        public static void ShutdownAll()
         {
+            if (_shutdownDone) return;
+            _shutdownDone = true;
             try
             {
-                if (!TunEnabled && !TestTunActive()) return;
                 TunEnabled = false;
-                if (activeProxy != null && !string.IsNullOrEmpty(activeProxy.host))
+                // 1. Останавливаем PAC-сервер и убираем AutoConfigURL из реестра
+                PacServer.StopAndCleanup();
+
+                // 2. Выключаем наш системный прокси (если он указывает на 127.0.0.1:10809)
+                if (TestSystemProxy())
                 {
-                    WriteXrayConfig(activeProxy.host, activeProxy.port, activeProxy.user, activeProxy.pass, activeProxy.NormalizedProtocol());
-                    RestartXray();
+                    SetSystemProxy(false, false);
                 }
-                else
+
+                // 3. Очищаем глобальные переменные окружения прокси
+                ClearGlobalProxyEnvVars(true);
+
+                // 4. Завершаем все процессы xray (это также снимает AntigravityTUN и маршруты)
+                for (int attempt = 0; attempt < 2; attempt++)
                 {
-                    foreach (var p in Process.GetProcessesByName("xray"))
+                    var xrays = Process.GetProcessesByName("xray");
+                    if (xrays.Length == 0) break;
+                    foreach (var p in xrays)
                     {
-                        try { p.Kill(); p.WaitForExit(1500); } catch { }
+                        try
+                        {
+                            if (!p.HasExited)
+                            {
+                                p.Kill();
+                                p.WaitForExit(1500);
+                            }
+                        }
+                        catch { }
                     }
+                    if (attempt == 0 && Process.GetProcessesByName("xray").Length > 0)
+                        System.Threading.Thread.Sleep(250);
                 }
+                Log("ShutdownAll: cleanup complete");
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Log("ShutdownAll: " + ex.Message);
+            }
+        }
+
+        public static void DisableTunOnExit(ProxyItem activeProxy)
+        {
+            ShutdownAll();
         }
 
         public static string FindXrayExe()
@@ -4844,8 +4876,8 @@ namespace AntigravityProxyApp
 
             FormClosing += (s, e) =>
             {
-                AppCore.DisableTunOnExit(GetActiveProxy());
-                PacServer.StopAndCleanup();
+                if (_trayTimer != null) _trayTimer.Stop();
+                AppCore.ShutdownAll();
                 if (!_isExiting)
                 {
                     notifyIcon.Visible = false;
@@ -8057,9 +8089,8 @@ namespace AntigravityProxyApp
             };
             miExit.Click += (s, e) =>
             {
-                AppCore.DisableTunOnExit(GetActiveProxy());
-                PacServer.StopAndCleanup();
                 if (_trayTimer != null) _trayTimer.Stop();
+                AppCore.ShutdownAll();
                 _isExiting = true;
                 notifyIcon.Visible = false;
                 notifyIcon.Dispose();
