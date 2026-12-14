@@ -1152,7 +1152,7 @@ namespace AntigravityProxyApp
 
     public class AppCore
     {
-        public const string AppVersion = "2.1.1";
+        public const string AppVersion = "2.1.2";
         private const string RepoOwner = "dz633187-star";
         private const string RepoName = "ZeroG";
 
@@ -4055,7 +4055,7 @@ namespace AntigravityProxyApp
 
             chkShowPatch = new CheckBox
             {
-                Text = "Показывать блок патча и системного прокси на главном экране",
+                Text = "Показывать блок системного прокси и VPN на главном экране",
                 Location = new Point(22, 404),
                 Size = new Size(456, 22),
                 ForeColor = _p.ink,
@@ -5066,20 +5066,12 @@ namespace AntigravityProxyApp
             cardLaunch.Controls.Add(lblLaunchTitle);
             cardLaunch.Controls.Add(btnCustomizeHome);
 
-            // Card 3: System & Patch
-            cardSys = new UiCard { Location = new Point(18, 336), Size = new Size(504, 116), Radius = 10 };
+            // Card 3: System & VPN
+            cardSys = new UiCard { Location = new Point(18, 336), Size = new Size(504, 62), Radius = 10 };
             pnlHome.Controls.Add(cardSys);
 
-            dotPatch = new UiStatusDot { Location = new Point(16, 17), Size = new Size(14, 14) };
-            lblPatch = new Label { Text = "Патч: проверка…", Location = new Point(36, 14), Size = new Size(340, 20), Font = new Font("Segoe UI Semibold", 9.25f) };
-            btnPatch = new UiButton { Text = "Патч", Location = new Point(398, 12), Size = new Size(90, 28), Radius = 6, IconKind = UiIconKind.Shield };
-            lblApp = new Label { Text = "", Location = new Point(18, 39), Size = new Size(468, 18), Font = new Font("Consolas", 8f) };
-            btnSysProxy = new UiButton { Text = "Системный прокси: выкл", Location = new Point(16, 68), Size = new Size(242, 34), Radius = 7 };
-            btnVpnMode = new UiButton { Text = "VPN на всё: выкл", Location = new Point(266, 68), Size = new Size(222, 34), Radius = 7 };
-            cardSys.Controls.Add(dotPatch);
-            cardSys.Controls.Add(lblPatch);
-            cardSys.Controls.Add(btnPatch);
-            cardSys.Controls.Add(lblApp);
+            btnSysProxy = new UiButton { Text = "Системный прокси: выкл", Location = new Point(16, 14), Size = new Size(242, 34), Radius = 7 };
+            btnVpnMode = new UiButton { Text = "VPN на всё: выкл", Location = new Point(266, 14), Size = new Size(222, 34), Radius = 7 };
             cardSys.Controls.Add(btnSysProxy);
             cardSys.Controls.Add(btnVpnMode);
 
@@ -5499,9 +5491,9 @@ namespace AntigravityProxyApp
             cardSetAbout = new UiCard
             {
                 Location = new Point(18, 4),
-                Size = new Size(504, 136),
+                Size = new Size(504, 206),
                 Radius = 10,
-                DividersY = new[] { 68 }
+                DividersY = new[] { 68, 136 }
             };
             pnlSetSystem.Controls.Add(cardSetAbout);
 
@@ -5517,14 +5509,23 @@ namespace AntigravityProxyApp
             lblSetAppDesc = new Label { Text = "Релизы и обновления: github.com/dz633187-star/ZeroG", Location = new Point(16, 36), Size = new Size(298, 18), Font = new Font("Segoe UI", 8.25f) };
             btnCheckUpdate = new UiButton { Text = "Проверить обновления", Location = new Point(324, 18), Size = new Size(164, 32), Radius = 7 };
 
-            lblSetDbgTitle = new Label { Text = "Диагностика", Location = new Point(16, 82), Size = new Size(298, 20), Font = UiFonts.Semibold925 };
-            lblSetDbgDesc = new Label { Text = "Отчёт о состоянии Xray, портов, TUN и логов", Location = new Point(16, 104), Size = new Size(298, 18), Font = new Font("Segoe UI", 8.25f) };
-            btnSetDebug = new UiButton { Text = "Открыть отладку", Location = new Point(324, 86), Size = new Size(164, 32), Radius = 7 };
+            dotPatch = new UiStatusDot { Location = new Point(16, 85), Size = new Size(14, 14) };
+            lblPatch = new Label { Text = "Патч: проверка…", Location = new Point(36, 82), Size = new Size(280, 20), Font = UiFonts.Semibold925 };
+            lblApp = new Label { Text = "", Location = new Point(16, 105), Size = new Size(300, 18), Font = new Font("Consolas", 7.75f) };
+            btnPatch = new UiButton { Text = "Патч", Location = new Point(324, 86), Size = new Size(164, 32), Radius = 7, IconKind = UiIconKind.Shield };
+
+            lblSetDbgTitle = new Label { Text = "Диагностика", Location = new Point(16, 150), Size = new Size(298, 20), Font = UiFonts.Semibold925 };
+            lblSetDbgDesc = new Label { Text = "Отчёт о состоянии Xray, портов, TUN и логов", Location = new Point(16, 172), Size = new Size(298, 18), Font = new Font("Segoe UI", 8.25f) };
+            btnSetDebug = new UiButton { Text = "Открыть отладку", Location = new Point(324, 154), Size = new Size(164, 32), Radius = 7 };
 
             cardSetAbout.Controls.Add(lblSetAppTitle);
             cardSetAbout.Controls.Add(lblVersion);
             cardSetAbout.Controls.Add(lblSetAppDesc);
             cardSetAbout.Controls.Add(btnCheckUpdate);
+            cardSetAbout.Controls.Add(dotPatch);
+            cardSetAbout.Controls.Add(lblPatch);
+            cardSetAbout.Controls.Add(lblApp);
+            cardSetAbout.Controls.Add(btnPatch);
             cardSetAbout.Controls.Add(lblSetDbgTitle);
             cardSetAbout.Controls.Add(lblSetDbgDesc);
             cardSetAbout.Controls.Add(btnSetDebug);
@@ -5657,7 +5658,7 @@ namespace AntigravityProxyApp
             chkCustPrimary = new CheckBox { Text = "Сделать широкой акцентной кнопкой (во всю ширину)", Location = new Point(16, 92), Size = new Size(420, 22) };
             cardCustEdit.Controls.AddRange(new Control[] { lblCustName, inCustLabel, chkCustVisible, chkCustPrimary });
 
-            chkCustShowSys = new CheckBox { Text = "Показывать блок патча и системного прокси на главном экране", Location = new Point(22, 390), Size = new Size(490, 22) };
+            chkCustShowSys = new CheckBox { Text = "Показывать блок системного прокси и VPN на главном экране", Location = new Point(22, 390), Size = new Size(490, 22) };
             pnlCustomize.Controls.Add(chkCustShowSys);
 
             btnCustSave = new UiButton { Text = "Применить", Location = new Point(18, 422), Size = new Size(150, 36), Radius = 7, Font = UiFonts.Semibold925 };

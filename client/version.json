@@ -1,5 +1,5 @@
 {
-  "version": "2.1.1",
-  "downloadUrl": "https://github.com/dz633187-star/ZeroG/releases/download/v2.1.1/AntigravityProxy.exe",
-  "notes": "Ровные GDI+ обводки и подписи без обрезки, перенос переключения темы в Настройки, структурированное меню настроек (Прокси / Общие / Данные / Система), обновлён встроенный патчер ag-region-bypass до v1.2.1 (BMH-поиск + кэш)."
+  "version": "2.1.2",
+  "downloadUrl": "https://github.com/dz633187-star/ZeroG/releases/download/v2.1.2/AntigravityProxy.exe",
+  "notes": "Патчер Antigravity перенесён с главного экрана в Настройки → Система. Карточка системного прокси и VPN TUN на главной стала компактнее."
 }
