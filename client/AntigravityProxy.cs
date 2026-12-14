@@ -1888,7 +1888,7 @@ namespace AntigravityProxyApp
                     }
                     var outTask = p.StandardOutput.ReadToEndAsync();
                     var errTask = p.StandardError.ReadToEndAsync();
-                    if (!p.WaitForExit(30000))
+                    if (!p.WaitForExit(120000))
                     {
                         try { p.Kill(); } catch { }
                         errOut = "Таймаут выполнения ag-region-bypass.ps1";
@@ -6468,6 +6468,12 @@ namespace AntigravityProxyApp
                     return;
                 }
 
+                // Передаём патчеру точный путь к language_server.exe (или его каталог),
+                // а не корень установки — иначе патчер рекурсивно перебирает весь
+                // каталог Antigravity и может упираться в таймаут.
+                string ls = AppCore.FindLanguageServer(app);
+                if (string.IsNullOrEmpty(ls)) ls = app;
+
                 bool wasRunning = false;
                 try
                 {
@@ -6505,7 +6511,7 @@ namespace AntigravityProxyApp
                 int exitCode = 1;
                 string jsonOut = "";
                 string errOut = "";
-                bool ok = await Task.Run(() => AppCore.RunCustomBypass(bypassScript, "patch", app, out exitCode, out jsonOut, out errOut));
+                bool ok = await Task.Run(() => AppCore.RunCustomBypass(bypassScript, "patch", ls, out exitCode, out jsonOut, out errOut));
                 AppCore.Log("CustomBypass exit=" + exitCode + "\r\nSTDOUT: " + jsonOut + "\r\nSTDERR: " + errOut);
 
                 btnPatch.Enabled = true;

@@ -30,7 +30,7 @@ $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
 $script:Tool = 'ag-region-bypass'
-$script:Ver  = '1.2.1'
+$script:Ver  = '1.2.2'
 
 # Аргументы, переданные скрипту (при -File все попадают сюда как строки).
 $script:RawArgs = @($args)
@@ -195,83 +195,23 @@ function Get-Latin1 {
 }
 
 # -----------------------------------------------------------------------------
-# Быстрый байтовый поиск через скомпилированный C# (Boyer-Moore-Horspool).
-# Если Add-Type недоступен (ConstrainedLanguage) — фолбэк на строковый поиск.
+# Быстрый байтовый поиск через регулярное выражение по Latin1-строке.
+# Не компилирует C# на лету (нет Add-Type), поэтому не зависает на машинах,
+# где компилятор или антивирус тормозят Add-Type.
 # -----------------------------------------------------------------------------
-$script:_bsSource = @'
-using System;
-using System.Collections.Generic;
-public static class ByteSearch {
-    // Находит все вхождения pattern (с маской mask) в data. BMH по ведущему
-    // фиксированному префиксу + проверка остальных байт по маске.
-    public static List<int> FindAll(byte[] data, byte[] pattern, bool[] mask) {
-        var list = new List<int>();
-        int n = pattern.Length;
-        if (data == null || data.Length < n) return list;
-        int prefixLen = 0;
-        while (prefixLen < n && !mask[prefixLen]) prefixLen++;
-        if (prefixLen == 0) return list;
-        int m = prefixLen;
-        int[] bc = new int[256];
-        for (int i = 0; i < 256; i++) bc[i] = m;
-        for (int i = 0; i < m - 1; i++) bc[pattern[i]] = m - 1 - i;
-        int limit = data.Length - n;
-        int pos = 0;
-        while (pos <= limit) {
-            int j = m - 1;
-            while (j >= 0 && data[pos + j] == pattern[j]) j--;
-            if (j < 0) {
-                bool ok = true;
-                for (int k = m; k < n; k++) {
-                    if (!mask[k] && data[pos + k] != pattern[k]) { ok = false; break; }
-                }
-                if (ok) list.Add(pos);
-                pos++;
-            } else {
-                pos += bc[data[pos + m - 1]];
-            }
-        }
-        return list;
-    }
-}
-'@
-$script:_bsOk = $false
-function Ensure-ByteSearch {
-    if ($script:_bsOk) { return }
-    try {
-        if (-not ('ByteSearch' -as [type])) {
-            Add-Type -TypeDefinition $script:_bsSource -Language CSharp
-        }
-        $script:_bsOk = $true
-    } catch {
-        $script:_bsOk = $false
-    }
-}
 
 # Поиск байтового паттерна (с маской). Возвращает int[] смещений.
 function Find-Pattern([byte[]]$data, [byte[]]$pattern, [bool[]]$mask, $enc) {
-    Ensure-ByteSearch
-    if ($script:_bsOk) {
-        return [ByteSearch]::FindAll($data, $pattern, $mask)
+    $hay = $enc.GetString($data)   # Latin1: byte<->char 1:1
+    $sb = New-Object System.Text.StringBuilder
+    for ($j = 0; $j -lt $pattern.Length; $j++) {
+        if ($mask[$j]) { [void]$sb.Append('.') }
+        else { [void]$sb.Append([regex]::Escape([string][char]$pattern[$j])) }
     }
-    # фолбэк: Latin1-строка + IndexOf (медленнее, но работает без Add-Type)
-    $n = $pattern.Length
-    $prefixLen = 0
-    while ($prefixLen -lt $n -and -not $mask[$prefixLen]) { $prefixLen++ }
-    if ($prefixLen -eq 0) { throw 'signature has no fixed prefix' }
-    $hay = $enc.GetString($data)
-    $prefix = New-Object byte[] $prefixLen
-    [Array]::Copy($pattern, 0, $prefix, 0, $prefixLen)
-    $needle = $enc.GetString($prefix)
+    $rx = [regex]::new($sb.ToString(), [System.Text.RegularExpressions.RegexOptions]::Singleline)
     $list = [System.Collections.Generic.List[int]]::new()
-    $pos = $hay.IndexOf($needle)
-    while ($pos -ge 0) {
-        $ok = $true
-        for ($j = $prefixLen; $j -lt $n; $j++) {
-            if (-not $mask[$j] -and $data[$pos + $j] -ne $pattern[$j]) { $ok = $false; break }
-        }
-        if ($ok) { $list.Add($pos) }
-        $pos = $hay.IndexOf($needle, $pos + 1)
+    foreach ($m in $rx.Matches($hay)) {
+        $list.Add($m.Index)
     }
     return $list
 }
@@ -337,11 +277,20 @@ function Resolve-Targets {
         $p = $script:Opt.Path
         if (-not (Test-Path -LiteralPath $p)) { Fail "path not found: $p" }
         if (Test-Path -LiteralPath $p -PathType Container) {
-            $found = @()
-            try {
-                $found = @([System.IO.Directory]::EnumerateFiles($p, '*', 'AllDirectories') |
-                    Where-Object { $_.EndsWith('language_server.exe', 'OrdinalIgnoreCase') -or $_.EndsWith('agy.exe', 'OrdinalIgnoreCase') })
-            } catch { Fail "cannot enumerate directory: $p" }
+            # Быстрый поиск: только в самом каталоге и в нескольких известных
+            # подкаталогах. Полная рекурсия НЕ делается — на каталоге установки
+            # Antigravity (node_modules, locales и пр.) она очень медленная.
+            $names = @('language_server.exe', 'agy.exe')
+            $subs  = @('', 'resources\bin', 'bin', 'resources\app\bin')
+            $found = [System.Collections.Generic.List[string]]::new()
+            foreach ($sub in $subs) {
+                foreach ($name in $names) {
+                    $cand = if ($sub -eq '') { Join-Path $p $name } else { Join-Path $p (Join-Path $sub $name) }
+                    if ((Test-Path -LiteralPath $cand -PathType Leaf) -and -not $found.Contains($cand)) {
+                        $found.Add($cand)
+                    }
+                }
+            }
             foreach ($f in $found) {
                 $k = Infer-Kind $f
                 if ($kind -ne 'all' -and $k -ne $kind) { continue }
