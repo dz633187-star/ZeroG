@@ -70,7 +70,7 @@ namespace AntigravityProxySetup
 
         public SetupForm()
         {
-            Text = "Установка ZeroG v2.1.2";
+            Text = "Установка ZeroG v2.1.3";
             HandleCreated += (s, e) =>
             {
                 try
