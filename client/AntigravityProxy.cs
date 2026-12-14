@@ -302,16 +302,16 @@ namespace AntigravityProxyApp
             catch { }
         }
 
-        public static GraphicsPath RoundRect(Rectangle rect, int r)
+        public static GraphicsPath RoundRectF(RectangleF rect, float r)
         {
             var path = new GraphicsPath();
-            if (r <= 0)
+            if (r <= 0.5f)
             {
                 path.AddRectangle(rect);
                 return path;
             }
-            int d = Math.Min(r * 2, Math.Min(rect.Width, rect.Height));
-            if (d <= 0)
+            float d = Math.Min(r * 2f, Math.Min(rect.Width, rect.Height));
+            if (d <= 0.5f)
             {
                 path.AddRectangle(rect);
                 return path;
@@ -322,6 +322,11 @@ namespace AntigravityProxyApp
             path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
             path.CloseFigure();
             return path;
+        }
+
+        public static GraphicsPath RoundRect(Rectangle rect, int r)
+        {
+            return RoundRectF(new RectangleF(rect.X, rect.Y, rect.Width, rect.Height), r);
         }
 
         public static void DrawIcon(Graphics g, UiIconKind kind, RectangleF r, Color color)
@@ -458,7 +463,7 @@ namespace AntigravityProxyApp
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.PixelOffsetMode = PixelOffsetMode.Default;
 
             Color parentBg = (Parent != null) ? Parent.BackColor : BackColor;
             using (var pb = new SolidBrush(parentBg))
@@ -466,8 +471,8 @@ namespace AntigravityProxyApp
                 g.FillRectangle(pb, ClientRectangle);
             }
 
-            var rect = new Rectangle(0, 0, Width - 1, Height - 1);
-            using (var path = UiDraw.RoundRect(rect, Radius))
+            var rect = new RectangleF(0.5f, 0.5f, Width - 2f, Height - 2f);
+            using (var path = UiDraw.RoundRectF(rect, Radius))
             {
                 using (var fb = new SolidBrush(FillColor))
                 {
@@ -587,7 +592,8 @@ namespace AntigravityProxyApp
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.Default;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
             Color parentBg = (Parent != null) ? Parent.BackColor : BackColor;
@@ -601,8 +607,8 @@ namespace AntigravityProxyApp
             Color bc = !Enabled ? _border : (Focused && ShowFocusCues ? FocusRingColor : (_isHover ? _hoverBorder : _border));
             Color fg = !Enabled ? DisabledText : ForeColor;
 
-            var rect = new Rectangle(0, 0, Width - 1, Height - 1);
-            using (var path = UiDraw.RoundRect(rect, Radius))
+            var rect = new RectangleF(0.5f, 0.5f, Width - 2f, Height - 2f);
+            using (var path = UiDraw.RoundRectF(rect, Radius))
             {
                 using (var brush = new SolidBrush(bg))
                 {
@@ -729,8 +735,10 @@ namespace AntigravityProxyApp
                         });
                     }
 
-                    var rect = new Rectangle(0, 0, Width - 1, Height - 1);
-                    using (var path = UiDraw.RoundRect(rect, Radius))
+                    g.PixelOffsetMode = PixelOffsetMode.Default;
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    var rect = new RectangleF(0.5f, 0.5f, Width - 2f, Height - 2f);
+                    using (var path = UiDraw.RoundRectF(rect, Radius))
                     {
                         // Закрашиваем внешние уголки цветом фона родителя
                         var prevClip = g.Clip;
@@ -781,7 +789,7 @@ namespace AntigravityProxyApp
 
         public UiInput()
         {
-            Radius = 6;
+            Radius = 7;
             NormalBorderColor = Color.FromArgb(50, 58, 74);
             FocusBorderColor = Color.FromArgb(13, 148, 136);
             BorderColor = NormalBorderColor;
@@ -5021,10 +5029,10 @@ namespace AntigravityProxyApp
             cardNode.Controls.Add(lblDetail);
             cardNode.Controls.Add(lblNodeMeta);
 
-            btnStatus = new UiButton { Text = "Обновить", Location = new Point(16, 92), Size = new Size(88, 28), Radius = 6, IconKind = UiIconKind.Refresh };
-            btnSpeed = new UiButton { Text = "Скорость", Location = new Point(110, 92), Size = new Size(84, 28), Radius = 6, IconKind = UiIconKind.Bolt };
-            btnAutoProxy = new UiButton { Text = "Лучший", Location = new Point(200, 92), Size = new Size(68, 28), Radius = 6 };
-            cbActiveProxy = new UiComboBox { Location = new Point(274, 92), Size = new Size(214, 28), DropDownWidth = 300, Font = new Font("Segoe UI", 9f) };
+            btnStatus = new UiButton { Text = "Обновить", Location = new Point(16, 92), Size = new Size(102, 28), Radius = 7, IconKind = UiIconKind.Refresh };
+            btnSpeed = new UiButton { Text = "Скорость", Location = new Point(124, 92), Size = new Size(98, 28), Radius = 7, IconKind = UiIconKind.Bolt };
+            btnAutoProxy = new UiButton { Text = "Лучший", Location = new Point(228, 92), Size = new Size(74, 28), Radius = 7 };
+            cbActiveProxy = new UiComboBox { Location = new Point(308, 92), Size = new Size(180, 28), DropDownWidth = 300, Font = new Font("Segoe UI", 9f) };
             cardNode.Controls.Add(btnStatus);
             cardNode.Controls.Add(btnSpeed);
             cardNode.Controls.Add(btnAutoProxy);
@@ -5161,7 +5169,7 @@ namespace AntigravityProxyApp
             {
                 Text = title,
                 Location = new Point(36, y),
-                Size = new Size(210, 18),
+                Size = new Size(actionBtn != null ? 326 : 450, 18),
                 Font = new Font("Segoe UI Semibold", 9f)
             };
             lblVal = new Label
