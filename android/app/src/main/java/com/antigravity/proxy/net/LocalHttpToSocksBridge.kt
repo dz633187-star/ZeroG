@@ -55,7 +55,7 @@ class LocalHttpToSocksBridge(
         }
     }
 
-    fun start(): Int {
+    fun start(preferredPort: Int = 0): Int {
         stop()
         val sc = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope = sc
@@ -63,7 +63,7 @@ class LocalHttpToSocksBridge(
         val udp = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
         udpSocket = udp
 
-        val srv = ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"))
+        val srv = ServerSocket(preferredPort, 64, InetAddress.getByName("127.0.0.1"))
         serverSocket = srv
         localPort = srv.localPort
 

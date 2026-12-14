@@ -1,15 +1,20 @@
 package com.antigravity.proxy
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.util.LruCache
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -48,6 +53,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
@@ -57,6 +63,7 @@ import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.Icon
@@ -111,6 +118,8 @@ import com.antigravity.proxy.ui.LiquidPowerOrb
 import com.antigravity.proxy.ui.LocalGlassPalette
 import com.antigravity.proxy.ui.NavTab
 import com.antigravity.proxy.vpn.ProxyVpnService
+import com.antigravity.proxy.vpn.SocksProxyService
+import com.antigravity.proxy.vpn.SocksProxyState
 import com.antigravity.proxy.vpn.VpnStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -139,6 +148,7 @@ fun AntigravityMobileApp() {
     var editingProfile by remember { mutableStateOf<ProxyProfile?>(null) }
 
     val vpnState by ProxyVpnService.state.collectAsState()
+    val socksState by SocksProxyService.state.collectAsState()
     val scope = rememberCoroutineScope()
 
     val notifLauncher = rememberLauncherForActivityResult(
@@ -196,6 +206,21 @@ fun AntigravityMobileApp() {
         }
     }
 
+    fun toggleSocksProxy() {
+        if (socksState.running) {
+            SocksProxyService.stop(context)
+        } else {
+            val active = settings.profiles.firstOrNull { it.id == settings.activeProfileId }
+                ?: settings.profiles.firstOrNull()
+            if (active == null || active.host.isBlank()) {
+                selectedTab = 2
+                editingProfile = active ?: ProxyProfile()
+                return
+            }
+            SocksProxyService.start(context)
+        }
+    }
+
     val palette = if (settings.darkTheme) DarkGlassPalette else LightGlassPalette
 
     CompositionLocalProvider(LocalGlassPalette provides palette) {
@@ -218,12 +243,29 @@ fun AntigravityMobileApp() {
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column {
-                        Text(
-                            text = "ZeroG",
-                            color = p.ink,
-                            fontSize = 21.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "ZeroG",
+                                color = p.ink,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .background(p.accent.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
+                                    .border(1.dp, p.accent.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "v2.0",
+                                    color = p.accent,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
                         val active = settings.profiles.firstOrNull { it.id == settings.activeProfileId }
                         val sub = if (active != null && active.host.isNotBlank()) {
                             "${active.name} · ${active.protocol.displayName}"
@@ -264,14 +306,35 @@ fun AntigravityMobileApp() {
                             settings = settings,
                             installedApps = installedApps,
                             vpnState = vpnState,
+                            socksState = socksState,
                             speedResult = speedResult,
                             isTestingSpeed = isTestingSpeed,
                             onToggleVpn = { toggleVpn() },
+                            onToggleSocks = { toggleSocksProxy() },
+                            onOpenTelegramProxy = {
+                                val tgUri = Uri.parse("tg://socks?server=127.0.0.1&port=${socksState.port}")
+                                try {
+                                    val i = Intent(Intent.ACTION_VIEW, tgUri).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    context.startActivity(i)
+                                } catch (_: Exception) {
+                                    Toast.makeText(context, "Telegram не найден на устройстве", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            onCopySocks = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("ZeroG SOCKS5", "127.0.0.1:${socksState.port}"))
+                                Toast.makeText(context, "Скопировано: 127.0.0.1:${socksState.port}", Toast.LENGTH_SHORT).show()
+                            },
                             onSelectProfile = { prof ->
                                 updateSettings(settings.copy(activeProfileId = prof.id))
                                 speedResult = null
                                 if (vpnState.status == VpnStatus.CONNECTED) {
                                     ProxyVpnService.start(context)
+                                }
+                                if (socksState.running) {
+                                    SocksProxyService.start(context)
                                 }
                             },
                             onTestSpeed = {
@@ -387,9 +450,13 @@ private fun HomeTab(
     settings: AppSettings,
     installedApps: List<InstalledApp>,
     vpnState: com.antigravity.proxy.vpn.VpnState,
+    socksState: SocksProxyState,
     speedResult: ProxyTestResult?,
     isTestingSpeed: Boolean,
     onToggleVpn: () -> Unit,
+    onToggleSocks: () -> Unit,
+    onOpenTelegramProxy: () -> Unit,
+    onCopySocks: () -> Unit,
     onSelectProfile: (ProxyProfile) -> Unit,
     onTestSpeed: () -> Unit,
     onOpenApp: (String) -> Unit,
@@ -524,6 +591,91 @@ private fun HomeTab(
                         color = if (speedResult.ok) p.ok else p.err,
                         fontSize = 12.5.sp,
                         fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        // Telegram SOCKS5 proxy card (no VPN)
+        LiquidGlassCard(
+            modifier = Modifier.fillMaxWidth(),
+            accentTint = if (socksState.running) p.accentSecondary else null,
+            cornerRadius = 24.dp,
+            contentPadding = PaddingValues(16.dp)
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .background(
+                                        when {
+                                            socksState.running -> p.ok
+                                            socksState.error.isNotBlank() -> p.err
+                                            else -> p.muted.copy(alpha = 0.6f)
+                                        },
+                                        CircleShape
+                                    )
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Telegram SOCKS5 (без VPN)",
+                                color = p.ink,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Spacer(Modifier.height(3.dp))
+                        val subText = when {
+                            socksState.running -> {
+                                val conn = if (socksState.activeConnections > 0) " · подкл.: ${socksState.activeConnections}" else ""
+                                "127.0.0.1:${socksState.port} · ${socksState.protocolLabel}$conn"
+                            }
+                            socksState.error.isNotBlank() -> socksState.error
+                            else -> "Локальный прокси 127.0.0.1:${socksState.port} для Telegram"
+                        }
+                        Text(
+                            text = subText,
+                            color = if (socksState.error.isNotBlank() && !socksState.running) p.err else p.muted,
+                            fontSize = 12.sp,
+                            fontFamily = if (socksState.running) FontFamily.Monospace else FontFamily.Default,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    LiquidGlassPill(
+                        text = if (socksState.running) "Стоп" else "Включить",
+                        active = socksState.running,
+                        onClick = onToggleSocks
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    LiquidGlassPill(
+                        text = "В Telegram",
+                        icon = Icons.Rounded.Send,
+                        active = socksState.running,
+                        onClick = onOpenTelegramProxy
+                    )
+                    LiquidGlassPill(
+                        text = "Копировать",
+                        icon = Icons.Rounded.ContentCopy,
+                        active = false,
+                        onClick = onCopySocks
                     )
                 }
             }
