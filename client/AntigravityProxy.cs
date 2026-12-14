@@ -4957,12 +4957,11 @@ namespace AntigravityProxyApp
             Controls.Add(dotHeader);
             Controls.Add(lblHeaderStatus);
 
-            btnUpdate = new UiButton { Text = "Обновить", Location = new Point(512, 12), Size = new Size(92, 32), Radius = 8, IconKind = UiIconKind.ArrowUp, Visible = false };
-            btnTheme = new UiButton { Text = "", Location = new Point(612, 12), Size = new Size(34, 32), Radius = 8, IconKind = UiIconKind.Sun };
-            btnWinMin = new UiButton { Text = "—", Location = new Point(654, 12), Size = new Size(32, 32), Radius = 8, BorderWidth = 0 };
-            btnWinClose = new UiButton { Text = "✕", Location = new Point(692, 12), Size = new Size(32, 32), Radius = 8, BorderWidth = 0 };
+            btnUpdate = new UiButton { Text = "Обновить", Location = new Point(552, 12), Size = new Size(92, 32), Radius = 7, IconKind = UiIconKind.ArrowUp, Visible = false };
+            btnTheme = new UiButton { Text = "Светлая", Location = new Point(226, 7), Size = new Size(104, 24), Radius = 7, IconKind = UiIconKind.Sun, Font = new Font("Segoe UI", 8f) };
+            btnWinMin = new UiButton { Text = "—", Location = new Point(654, 12), Size = new Size(32, 32), Radius = 7, BorderWidth = 0 };
+            btnWinClose = new UiButton { Text = "✕", Location = new Point(692, 12), Size = new Size(32, 32), Radius = 7, BorderWidth = 0 };
             Controls.Add(btnUpdate);
-            Controls.Add(btnTheme);
             Controls.Add(btnWinMin);
             Controls.Add(btnWinClose);
 
@@ -5345,21 +5344,21 @@ namespace AntigravityProxyApp
 
             lblSetOptsTitle = new Label
             {
-                Text = "Поведение и обновления",
+                Text = "Поведение",
                 Location = new Point(16, 10),
-                Size = new Size(240, 18),
+                Size = new Size(120, 18),
                 Font = UiFonts.Semibold925
             };
             lblVersion = new Label
             {
                 Text = "v" + AppCore.AppVersion,
-                Location = new Point(260, 10),
-                Size = new Size(68, 18),
+                Location = new Point(140, 10),
+                Size = new Size(76, 18),
                 Font = new Font("Consolas", 8.25f),
-                TextAlign = ContentAlignment.MiddleRight
+                TextAlign = ContentAlignment.MiddleLeft
             };
-            btnSetExport = new UiButton { Text = "Экспорт", Location = new Point(338, 7), Size = new Size(72, 24), Radius = 6, Font = new Font("Segoe UI", 8f) };
-            btnSetImport = new UiButton { Text = "Импорт", Location = new Point(416, 7), Size = new Size(72, 24), Radius = 6, Font = new Font("Segoe UI", 8f) };
+            btnSetExport = new UiButton { Text = "Экспорт", Location = new Point(338, 7), Size = new Size(72, 24), Radius = 7, Font = new Font("Segoe UI", 8f) };
+            btnSetImport = new UiButton { Text = "Импорт", Location = new Point(416, 7), Size = new Size(72, 24), Radius = 7, Font = new Font("Segoe UI", 8f) };
             chkSetAutoUpdate = new CheckBox
             {
                 Text = "Проверять обновления автоматически при запуске",
@@ -5381,6 +5380,7 @@ namespace AntigravityProxyApp
             };
             cardSetOpts.Controls.Add(lblSetOptsTitle);
             cardSetOpts.Controls.Add(lblVersion);
+            cardSetOpts.Controls.Add(btnTheme);
             cardSetOpts.Controls.Add(btnSetExport);
             cardSetOpts.Controls.Add(btnSetImport);
             cardSetOpts.Controls.Add(chkSetAutoUpdate);
@@ -7294,9 +7294,9 @@ namespace AntigravityProxyApp
             StylePrimaryButton(btnCustSave);
             UpdateSettingsActiveButton(_setCurrentIdx);
 
-            btnTheme.Text = "";
+            btnTheme.Text = (_settings.theme == "dark") ? "Светлая" : "Тёмная";
             btnTheme.IconKind = (_settings.theme == "dark") ? UiIconKind.Sun : UiIconKind.Moon;
-            if (_tip != null) _tip.SetToolTip(btnTheme, (_settings.theme == "dark") ? "Светлая тема" : "Тёмная тема");
+            if (_tip != null) _tip.SetToolTip(btnTheme, (_settings.theme == "dark") ? "Переключить на светлую тему" : "Переключить на тёмную тему");
 
             UiComboBox[] combos = { cbActiveProxy, cbSetList, cbSetProto };
             foreach (var cb in combos)
