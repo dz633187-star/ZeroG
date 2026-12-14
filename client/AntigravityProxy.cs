@@ -4731,17 +4731,23 @@ namespace AntigravityProxyApp
         private List<ProxyItem> _setProxies = new List<ProxyItem>();
         private int _setActiveIdx = 0;
         private int _setCurrentIdx = 0;
+        private int _setSubTab = 0;
         private bool _updatingSetCb = false;
-        private UiCard cardSetProfile, cardSetOpts;
+        private UiCard cardSetMenu, cardSetProfile, cardSetAppearance, cardSetOpts, cardSetData, cardSetAbout;
+        private Panel pnlSetProxies, pnlSetGeneral, pnlSetData, pnlSetSystem;
+        private UiButton btnSetNavProxies, btnSetNavGeneral, btnSetNavData, btnSetNavAbout;
         private UiComboBox cbSetList, cbSetProto;
         private UiButton btnSetAdd, btnSetDel, btnSetImportUri, btnSetActive, btnSetTest, btnSetSave, btnSetCancel, btnSetDebug;
         private UiInput inSetName, inSetH, inSetPt, inSetU, inSetPw;
         private TextBox tbSetName, tbSetH, tbSetPt, tbSetU, tbSetPw;
 
-        // Tab 1: Any App Launcher — wait, put Embedded Settings fields properly
+        // Embedded Settings — behavior, data & system fields
         private CheckBox chkSetAutoUpdate, chkSetAuthPac, chkSetAutostart;
         private UiButton btnSetExport, btnSetImport;
         private Label lblSetTitle, lblSetNote, lblSetName, lblSetProto, lblSetH, lblSetPt, lblSetU, lblSetPw, lblSetOptsTitle;
+        private Label lblSetThemeTitle, lblSetThemeDesc, lblSetPacDesc, lblSetAutostartDesc, lblSetAutoUpdateDesc;
+        private Label lblSetExpTitle, lblSetExpDesc, lblSetImpTitle, lblSetImpDesc, lblSetDataNote;
+        private Label lblSetAppTitle, lblSetAppDesc, lblSetDbgTitle, lblSetDbgDesc;
 
         // Embedded Debug (Tab 4)
         private Label lblDbgTitle, lblDbgCopied;
@@ -4958,7 +4964,7 @@ namespace AntigravityProxyApp
             Controls.Add(lblHeaderStatus);
 
             btnUpdate = new UiButton { Text = "Обновить", Location = new Point(552, 12), Size = new Size(92, 32), Radius = 7, IconKind = UiIconKind.ArrowUp, Visible = false };
-            btnTheme = new UiButton { Text = "Светлая", Location = new Point(226, 7), Size = new Size(104, 24), Radius = 7, IconKind = UiIconKind.Sun, Font = new Font("Segoe UI", 8f) };
+            btnTheme = new UiButton { Text = "Светлая", Location = new Point(376, 18), Size = new Size(112, 32), Radius = 7, IconKind = UiIconKind.Sun, Font = new Font("Segoe UI", 8.5f) };
             btnWinMin = new UiButton { Text = "—", Location = new Point(654, 12), Size = new Size(32, 32), Radius = 7, BorderWidth = 0 };
             btnWinClose = new UiButton { Text = "✕", Location = new Point(692, 12), Size = new Size(32, 32), Radius = 7, BorderWidth = 0 };
             Controls.Add(btnUpdate);
@@ -5259,14 +5265,43 @@ namespace AntigravityProxyApp
 
         private void BuildSettingsTab()
         {
+            // Sub-navigation segmented menu
+            cardSetMenu = new UiCard { Location = new Point(18, 4), Size = new Size(504, 38), Radius = 9 };
+            pnlSettings.Controls.Add(cardSetMenu);
+
+            btnSetNavProxies = new UiButton { Text = "Прокси", Location = new Point(4, 4), Size = new Size(121, 30), Radius = 7, Font = UiFonts.Semibold9 };
+            btnSetNavGeneral = new UiButton { Text = "Общие", Location = new Point(129, 4), Size = new Size(121, 30), Radius = 7, Font = UiFonts.Semibold9 };
+            btnSetNavData = new UiButton { Text = "Данные", Location = new Point(254, 4), Size = new Size(121, 30), Radius = 7, Font = UiFonts.Semibold9 };
+            btnSetNavAbout = new UiButton { Text = "Система", Location = new Point(379, 4), Size = new Size(121, 30), Radius = 7, Font = UiFonts.Semibold9 };
+            cardSetMenu.Controls.Add(btnSetNavProxies);
+            cardSetMenu.Controls.Add(btnSetNavGeneral);
+            cardSetMenu.Controls.Add(btnSetNavData);
+            cardSetMenu.Controls.Add(btnSetNavAbout);
+
+            btnSetNavProxies.Click += (s, e) => SwitchSettingsSubTab(0);
+            btnSetNavGeneral.Click += (s, e) => SwitchSettingsSubTab(1);
+            btnSetNavData.Click += (s, e) => SwitchSettingsSubTab(2);
+            btnSetNavAbout.Click += (s, e) => SwitchSettingsSubTab(3);
+
+            // Sub-panels
+            pnlSetProxies = new Panel { Location = new Point(0, 52), Size = new Size(540, 370), Visible = true };
+            pnlSetGeneral = new Panel { Location = new Point(0, 52), Size = new Size(540, 370), Visible = false };
+            pnlSetData = new Panel { Location = new Point(0, 52), Size = new Size(540, 370), Visible = false };
+            pnlSetSystem = new Panel { Location = new Point(0, 52), Size = new Size(540, 370), Visible = false };
+            pnlSettings.Controls.Add(pnlSetProxies);
+            pnlSettings.Controls.Add(pnlSetGeneral);
+            pnlSettings.Controls.Add(pnlSetData);
+            pnlSettings.Controls.Add(pnlSetSystem);
+
+            // === 0. ПРОКСИ ===
             lblSetTitle = new Label
             {
                 Text = "Профили прокси",
-                Location = new Point(18, 4),
+                Location = new Point(18, 2),
                 Size = new Size(200, 20),
                 Font = new Font("Segoe UI Semibold", 10f)
             };
-            pnlSettings.Controls.Add(lblSetTitle);
+            pnlSetProxies.Controls.Add(lblSetTitle);
 
             cbSetList = new UiComboBox
             {
@@ -5274,147 +5309,281 @@ namespace AntigravityProxyApp
                 Size = new Size(218, 28),
                 Font = new Font("Segoe UI", 9f)
             };
-            btnSetImportUri = new UiButton { Text = "Из ссылки", Location = new Point(242, 28), Size = new Size(88, 28), Radius = 6 };
-            btnSetAdd = new UiButton { Text = "+ Добавить", Location = new Point(336, 28), Size = new Size(96, 28), Radius = 6 };
-            btnSetDel = new UiButton { Text = "Удалить", Location = new Point(438, 28), Size = new Size(84, 28), Radius = 6 };
-            pnlSettings.Controls.Add(cbSetList);
-            pnlSettings.Controls.Add(btnSetImportUri);
-            pnlSettings.Controls.Add(btnSetAdd);
-            pnlSettings.Controls.Add(btnSetDel);
+            btnSetImportUri = new UiButton { Text = "Из ссылки", Location = new Point(242, 28), Size = new Size(88, 28), Radius = 7 };
+            btnSetAdd = new UiButton { Text = "+ Добавить", Location = new Point(336, 28), Size = new Size(96, 28), Radius = 7 };
+            btnSetDel = new UiButton { Text = "Удалить", Location = new Point(438, 28), Size = new Size(84, 28), Radius = 7 };
+            pnlSetProxies.Controls.Add(cbSetList);
+            pnlSetProxies.Controls.Add(btnSetImportUri);
+            pnlSetProxies.Controls.Add(btnSetAdd);
+            pnlSetProxies.Controls.Add(btnSetDel);
 
-            cardSetProfile = new UiCard { Location = new Point(18, 66), Size = new Size(504, 240), Radius = 10 };
-            pnlSettings.Controls.Add(cardSetProfile);
+            cardSetProfile = new UiCard { Location = new Point(18, 66), Size = new Size(504, 248), Radius = 10 };
+            pnlSetProxies.Controls.Add(cardSetProfile);
 
-            lblSetName = new Label { Text = "Имя профиля", Location = new Point(16, 12), Size = new Size(200, 16), Font = new Font("Segoe UI", 8.25f) };
-            inSetName = new UiInput { Location = new Point(16, 30), Size = new Size(340, 28) };
+            lblSetName = new Label { Text = "Имя профиля", Location = new Point(16, 14), Size = new Size(200, 16), Font = new Font("Segoe UI", 8.25f) };
+            inSetName = new UiInput { Location = new Point(16, 32), Size = new Size(340, 28) };
             tbSetName = inSetName.Inner;
             cardSetProfile.Controls.Add(lblSetName);
             cardSetProfile.Controls.Add(inSetName);
 
-            lblSetProto = new Label { Text = "Протокол", Location = new Point(368, 12), Size = new Size(100, 16), Font = new Font("Segoe UI", 8.25f) };
-            cbSetProto = new UiComboBox { Location = new Point(368, 30), Size = new Size(120, 28), Font = new Font("Segoe UI", 9f) };
+            lblSetProto = new Label { Text = "Протокол", Location = new Point(368, 14), Size = new Size(100, 16), Font = new Font("Segoe UI", 8.25f) };
+            cbSetProto = new UiComboBox { Location = new Point(368, 32), Size = new Size(120, 28), Font = new Font("Segoe UI", 9f) };
             cbSetProto.Items.Add("HTTP");
             cbSetProto.Items.Add("SOCKS5");
             cardSetProfile.Controls.Add(lblSetProto);
             cardSetProfile.Controls.Add(cbSetProto);
 
-            lblSetH = new Label { Text = "Сервер / Хост", Location = new Point(16, 64), Size = new Size(140, 16), Font = new Font("Segoe UI", 8.25f) };
-            inSetH = new UiInput { Location = new Point(16, 82), Size = new Size(340, 28) };
+            lblSetH = new Label { Text = "Сервер / Хост", Location = new Point(16, 68), Size = new Size(140, 16), Font = new Font("Segoe UI", 8.25f) };
+            inSetH = new UiInput { Location = new Point(16, 86), Size = new Size(340, 28) };
             inSetH.Inner.Font = new Font("Consolas", 9.5f);
             tbSetH = inSetH.Inner;
             cardSetProfile.Controls.Add(lblSetH);
             cardSetProfile.Controls.Add(inSetH);
 
-            lblSetPt = new Label { Text = "Порт", Location = new Point(368, 64), Size = new Size(80, 16), Font = new Font("Segoe UI", 8.25f) };
-            inSetPt = new UiInput { Location = new Point(368, 82), Size = new Size(120, 28) };
+            lblSetPt = new Label { Text = "Порт", Location = new Point(368, 68), Size = new Size(80, 16), Font = new Font("Segoe UI", 8.25f) };
+            inSetPt = new UiInput { Location = new Point(368, 86), Size = new Size(120, 28) };
             inSetPt.Inner.Font = new Font("Consolas", 9.5f);
             tbSetPt = inSetPt.Inner;
             cardSetProfile.Controls.Add(lblSetPt);
             cardSetProfile.Controls.Add(inSetPt);
 
-            lblSetU = new Label { Text = "Логин", Location = new Point(16, 116), Size = new Size(140, 16), Font = new Font("Segoe UI", 8.25f) };
-            inSetU = new UiInput { Location = new Point(16, 134), Size = new Size(228, 28) };
+            lblSetU = new Label { Text = "Логин", Location = new Point(16, 122), Size = new Size(140, 16), Font = new Font("Segoe UI", 8.25f) };
+            inSetU = new UiInput { Location = new Point(16, 140), Size = new Size(228, 28) };
             tbSetU = inSetU.Inner;
             cardSetProfile.Controls.Add(lblSetU);
             cardSetProfile.Controls.Add(inSetU);
 
-            lblSetPw = new Label { Text = "Пароль", Location = new Point(256, 116), Size = new Size(100, 16), Font = new Font("Segoe UI", 8.25f) };
-            inSetPw = new UiInput { Location = new Point(256, 134), Size = new Size(232, 28) };
+            lblSetPw = new Label { Text = "Пароль", Location = new Point(256, 122), Size = new Size(100, 16), Font = new Font("Segoe UI", 8.25f) };
+            inSetPw = new UiInput { Location = new Point(256, 140), Size = new Size(232, 28) };
             inSetPw.Inner.UseSystemPasswordChar = true;
             tbSetPw = inSetPw.Inner;
             cardSetProfile.Controls.Add(lblSetPw);
             cardSetProfile.Controls.Add(inSetPw);
 
-            btnSetActive = new UiButton { Text = "Сделать активным", Location = new Point(16, 172), Size = new Size(228, 32), Radius = 6 };
-            btnSetTest = new UiButton { Text = "Проверить соединение", Location = new Point(256, 172), Size = new Size(232, 32), Radius = 6 };
+            btnSetActive = new UiButton { Text = "Сделать активным", Location = new Point(16, 180), Size = new Size(228, 32), Radius = 7 };
+            btnSetTest = new UiButton { Text = "Проверить соединение", Location = new Point(256, 180), Size = new Size(232, 32), Radius = 7 };
             cardSetProfile.Controls.Add(btnSetActive);
             cardSetProfile.Controls.Add(btnSetTest);
 
             lblSetNote = new Label
             {
                 Text = "Проверка выполняется напрямую и не затрагивает активный Xray.",
-                Location = new Point(16, 210),
-                Size = new Size(472, 24),
+                Location = new Point(16, 218),
+                Size = new Size(472, 22),
                 Font = new Font("Segoe UI", 8.25f)
             };
             cardSetProfile.Controls.Add(lblSetNote);
 
-            cardSetOpts = new UiCard { Location = new Point(18, 316), Size = new Size(504, 112), Radius = 10 };
-            pnlSettings.Controls.Add(cardSetOpts);
+            // === 1. ОБЩИЕ ===
+            cardSetAppearance = new UiCard { Location = new Point(18, 4), Size = new Size(504, 68), Radius = 10 };
+            pnlSetGeneral.Controls.Add(cardSetAppearance);
 
-            lblSetOptsTitle = new Label
+            lblSetThemeTitle = new Label
             {
-                Text = "Поведение",
-                Location = new Point(16, 10),
-                Size = new Size(120, 18),
+                Text = "Тема оформления",
+                Location = new Point(16, 14),
+                Size = new Size(340, 20),
                 Font = UiFonts.Semibold925
             };
+            lblSetThemeDesc = new Label
+            {
+                Text = "Переключение между тёмной и светлой темой интерфейса",
+                Location = new Point(16, 36),
+                Size = new Size(340, 18),
+                Font = new Font("Segoe UI", 8.25f)
+            };
+            cardSetAppearance.Controls.Add(lblSetThemeTitle);
+            cardSetAppearance.Controls.Add(lblSetThemeDesc);
+            cardSetAppearance.Controls.Add(btnTheme);
+
+            cardSetOpts = new UiCard
+            {
+                Location = new Point(18, 84),
+                Size = new Size(504, 184),
+                Radius = 10,
+                DividersY = new[] { 62, 124 }
+            };
+            pnlSetGeneral.Controls.Add(cardSetOpts);
+
+            lblSetOptsTitle = new Label { Text = "", Location = new Point(-200, -200), Size = new Size(1, 1), Visible = false };
+
+            chkSetAuthPac = new CheckBox
+            {
+                Text = "Проксировать вход в Google / ChatGPT в браузере (PAC)",
+                Location = new Point(16, 12),
+                Size = new Size(472, 22),
+                Font = new Font("Segoe UI Semibold", 9f)
+            };
+            lblSetPacDesc = new Label
+            {
+                Text = "Автоматическая маршрутизация страниц авторизации через локальный PAC",
+                Location = new Point(36, 36),
+                Size = new Size(452, 18),
+                Font = new Font("Segoe UI", 8f)
+            };
+
+            chkSetAutostart = new CheckBox
+            {
+                Text = "Запускать вместе с Windows (свёрнутым в трей)",
+                Location = new Point(16, 74),
+                Size = new Size(472, 22),
+                Font = new Font("Segoe UI Semibold", 9f),
+                Checked = AppCore.GetAutostartEnabled()
+            };
+            lblSetAutostartDesc = new Label
+            {
+                Text = "Автоматически запускает ZeroG в фоне при входе в систему",
+                Location = new Point(36, 98),
+                Size = new Size(452, 18),
+                Font = new Font("Segoe UI", 8f)
+            };
+
+            chkSetAutoUpdate = new CheckBox
+            {
+                Text = "Проверять обновления автоматически при запуске",
+                Location = new Point(16, 136),
+                Size = new Size(472, 22),
+                Font = new Font("Segoe UI Semibold", 9f)
+            };
+            lblSetAutoUpdateDesc = new Label
+            {
+                Text = "Уведомляет в шапке окна при выходе новой версии на GitHub",
+                Location = new Point(36, 160),
+                Size = new Size(452, 18),
+                Font = new Font("Segoe UI", 8f)
+            };
+
+            cardSetOpts.Controls.Add(lblSetOptsTitle);
+            cardSetOpts.Controls.Add(chkSetAuthPac);
+            cardSetOpts.Controls.Add(lblSetPacDesc);
+            cardSetOpts.Controls.Add(chkSetAutostart);
+            cardSetOpts.Controls.Add(lblSetAutostartDesc);
+            cardSetOpts.Controls.Add(chkSetAutoUpdate);
+            cardSetOpts.Controls.Add(lblSetAutoUpdateDesc);
+
+            // === 2. ДАННЫЕ ===
+            cardSetData = new UiCard
+            {
+                Location = new Point(18, 4),
+                Size = new Size(504, 136),
+                Radius = 10,
+                DividersY = new[] { 68 }
+            };
+            pnlSetData.Controls.Add(cardSetData);
+
+            lblSetExpTitle = new Label { Text = "Экспорт конфигурации", Location = new Point(16, 14), Size = new Size(330, 20), Font = UiFonts.Semibold925 };
+            lblSetExpDesc = new Label { Text = "Сохранить все профили и настройки в JSON-файл", Location = new Point(16, 36), Size = new Size(330, 18), Font = new Font("Segoe UI", 8.25f) };
+            btnSetExport = new UiButton { Text = "Экспорт", Location = new Point(368, 18), Size = new Size(120, 32), Radius = 7 };
+
+            lblSetImpTitle = new Label { Text = "Импорт конфигурации", Location = new Point(16, 82), Size = new Size(330, 20), Font = UiFonts.Semibold925 };
+            lblSetImpDesc = new Label { Text = "Загрузить профили и настройки из JSON-файла", Location = new Point(16, 104), Size = new Size(330, 18), Font = new Font("Segoe UI", 8.25f) };
+            btnSetImport = new UiButton { Text = "Импорт", Location = new Point(368, 86), Size = new Size(120, 32), Radius = 7 };
+
+            cardSetData.Controls.Add(lblSetExpTitle);
+            cardSetData.Controls.Add(lblSetExpDesc);
+            cardSetData.Controls.Add(btnSetExport);
+            cardSetData.Controls.Add(lblSetImpTitle);
+            cardSetData.Controls.Add(lblSetImpDesc);
+            cardSetData.Controls.Add(btnSetImport);
+
+            lblSetDataNote = new Label
+            {
+                Text = "Пароли сохраняются внутри экспортируемого файла — храните его в безопасном месте.",
+                Location = new Point(18, 152),
+                Size = new Size(504, 24),
+                Font = new Font("Segoe UI", 8.25f)
+            };
+            pnlSetData.Controls.Add(lblSetDataNote);
+
+            // === 3. СИСТЕМА ===
+            cardSetAbout = new UiCard
+            {
+                Location = new Point(18, 4),
+                Size = new Size(504, 136),
+                Radius = 10,
+                DividersY = new[] { 68 }
+            };
+            pnlSetSystem.Controls.Add(cardSetAbout);
+
+            lblSetAppTitle = new Label { Text = "ZeroG", Location = new Point(16, 14), Size = new Size(58, 20), Font = UiFonts.Semibold925 };
             lblVersion = new Label
             {
                 Text = "v" + AppCore.AppVersion,
-                Location = new Point(140, 10),
+                Location = new Point(76, 16),
                 Size = new Size(76, 18),
                 Font = new Font("Consolas", 8.25f),
                 TextAlign = ContentAlignment.MiddleLeft
             };
-            btnSetExport = new UiButton { Text = "Экспорт", Location = new Point(338, 7), Size = new Size(72, 24), Radius = 7, Font = new Font("Segoe UI", 8f) };
-            btnSetImport = new UiButton { Text = "Импорт", Location = new Point(416, 7), Size = new Size(72, 24), Radius = 7, Font = new Font("Segoe UI", 8f) };
-            chkSetAutoUpdate = new CheckBox
-            {
-                Text = "Проверять обновления автоматически при запуске",
-                Location = new Point(16, 36),
-                Size = new Size(470, 22)
-            };
-            chkSetAuthPac = new CheckBox
-            {
-                Text = "Проксировать вход в Google / ChatGPT в браузере (PAC)",
-                Location = new Point(16, 60),
-                Size = new Size(470, 22)
-            };
-            chkSetAutostart = new CheckBox
-            {
-                Text = "Запускать вместе с Windows (свёрнутым в трей)",
-                Location = new Point(16, 84),
-                Size = new Size(470, 22),
-                Checked = AppCore.GetAutostartEnabled()
-            };
-            cardSetOpts.Controls.Add(lblSetOptsTitle);
-            cardSetOpts.Controls.Add(lblVersion);
-            cardSetOpts.Controls.Add(btnTheme);
-            cardSetOpts.Controls.Add(btnSetExport);
-            cardSetOpts.Controls.Add(btnSetImport);
-            cardSetOpts.Controls.Add(chkSetAutoUpdate);
-            cardSetOpts.Controls.Add(chkSetAuthPac);
-            cardSetOpts.Controls.Add(chkSetAutostart);
+            lblSetAppDesc = new Label { Text = "Релизы и обновления: github.com/dz633187-star/ZeroG", Location = new Point(16, 36), Size = new Size(298, 18), Font = new Font("Segoe UI", 8.25f) };
+            btnCheckUpdate = new UiButton { Text = "Проверить обновления", Location = new Point(324, 18), Size = new Size(164, 32), Radius = 7 };
 
+            lblSetDbgTitle = new Label { Text = "Диагностика", Location = new Point(16, 82), Size = new Size(298, 20), Font = UiFonts.Semibold925 };
+            lblSetDbgDesc = new Label { Text = "Отчёт о состоянии Xray, портов, TUN и логов", Location = new Point(16, 104), Size = new Size(298, 18), Font = new Font("Segoe UI", 8.25f) };
+            btnSetDebug = new UiButton { Text = "Открыть отладку", Location = new Point(324, 86), Size = new Size(164, 32), Radius = 7 };
+
+            cardSetAbout.Controls.Add(lblSetAppTitle);
+            cardSetAbout.Controls.Add(lblVersion);
+            cardSetAbout.Controls.Add(lblSetAppDesc);
+            cardSetAbout.Controls.Add(btnCheckUpdate);
+            cardSetAbout.Controls.Add(lblSetDbgTitle);
+            cardSetAbout.Controls.Add(lblSetDbgDesc);
+            cardSetAbout.Controls.Add(btnSetDebug);
+
+            // Persistent save button on Прокси / Общие sub-tabs
             btnSetSave = new UiButton
             {
                 Text = "Сохранить изменения",
-                Location = new Point(18, 438),
-                Size = new Size(182, 36),
+                Location = new Point(18, 434),
+                Size = new Size(196, 36),
                 Radius = 7,
                 Font = UiFonts.Semibold925
-            };
-            btnCheckUpdate = new UiButton
-            {
-                Text = "Проверить обновления",
-                Location = new Point(210, 438),
-                Size = new Size(176, 36),
-                Radius = 7
-            };
-            btnSetDebug = new UiButton
-            {
-                Text = "Отладка",
-                Location = new Point(396, 438),
-                Size = new Size(126, 36),
-                Radius = 7
             };
             // Hidden legacy cancel button kept non-null for existing theme refs
             btnSetCancel = new UiButton { Text = "Назад", Location = new Point(-200, -200), Size = new Size(10, 10), Visible = false };
             pnlSettings.Controls.Add(btnSetSave);
-            pnlSettings.Controls.Add(btnCheckUpdate);
-            pnlSettings.Controls.Add(btnSetDebug);
             pnlSettings.Controls.Add(btnSetCancel);
+
+            SwitchSettingsSubTab(0);
+        }
+
+        private void SwitchSettingsSubTab(int subTab)
+        {
+            _setSubTab = subTab;
+            pnlSetProxies.Visible = (subTab == 0);
+            pnlSetGeneral.Visible = (subTab == 1);
+            pnlSetData.Visible = (subTab == 2);
+            pnlSetSystem.Visible = (subTab == 3);
+            if (btnSetSave != null) btnSetSave.Visible = (subTab == 0 || subTab == 1);
+            StyleSettingsSubTabs();
+        }
+
+        private void StyleSettingsSubTabs()
+        {
+            UiButton[] nav = { btnSetNavProxies, btnSetNavGeneral, btnSetNavData, btnSetNavAbout };
+            for (int i = 0; i < nav.Length; i++)
+            {
+                if (nav[i] == null) continue;
+                bool active = (i == _setSubTab);
+                if (active)
+                {
+                    nav[i].Fill = _p.accent;
+                    nav[i].Hover = _p.accentHover;
+                    nav[i].Pressed = _p.accentPressed;
+                    nav[i].ForeColor = Color.White;
+                    nav[i].BorderWidth = 0;
+                    nav[i].Font = UiFonts.Semibold9;
+                }
+                else
+                {
+                    nav[i].Fill = _p.card;
+                    nav[i].Hover = _p.elevated;
+                    nav[i].Pressed = _p.secondaryPressed;
+                    nav[i].ForeColor = _p.muted;
+                    nav[i].BorderWidth = 0;
+                    nav[i].Font = UiFonts.Regular9;
+                }
+                nav[i].Invalidate();
+            }
         }
 
         private void BuildDebugTab()
@@ -6165,10 +6334,10 @@ namespace AntigravityProxyApp
                                 File.Copy(AppCore.SettingsFile, sfd.FileName, true);
                             else
                                 AppCore.SaveSettings(_settings);
-                            lblSetNote.Text = "Настройки экспортированы.";
-                            lblSetNote.ForeColor = _p.ok;
+                            lblSetDataNote.Text = "Настройки экспортированы: " + Path.GetFileName(sfd.FileName);
+                            lblSetDataNote.ForeColor = _p.ok;
                         }
-                        catch (Exception ex) { MessageBox.Show("Ошибка экспорта: " + ex.Message, "Antigravity Proxy"); }
+                        catch (Exception ex) { MessageBox.Show("Ошибка экспорта: " + ex.Message, "ZeroG"); }
                     }
                 }
             };
@@ -6177,7 +6346,7 @@ namespace AntigravityProxyApp
             {
                 using (var ofd = new OpenFileDialog())
                 {
-                    ofd.Title = "Импорт настроек Antigravity Proxy";
+                    ofd.Title = "Импорт настроек ZeroG";
                     ofd.Filter = "JSON (*.json)|*.json";
                     if (ofd.ShowDialog(this) == DialogResult.OK)
                     {
@@ -6191,10 +6360,10 @@ namespace AntigravityProxyApp
                             RefreshSavedAppsList();
                             RebuildHomeLaunchers();
                             LoadSettingsPanel();
-                            lblSetNote.Text = "Настройки импортированы и применены.";
-                            lblSetNote.ForeColor = _p.ok;
+                            lblSetDataNote.Text = "Настройки импортированы и применены.";
+                            lblSetDataNote.ForeColor = _p.ok;
                         }
-                        catch (Exception ex) { MessageBox.Show("Ошибка импорта: " + ex.Message, "Antigravity Proxy"); }
+                        catch (Exception ex) { MessageBox.Show("Ошибка импорта: " + ex.Message, "ZeroG"); }
                     }
                 }
             };
@@ -7203,13 +7372,17 @@ namespace AntigravityProxyApp
             pnlApps.BackColor = _p.bg;
             pnlServices.BackColor = _p.bg;
             pnlSettings.BackColor = _p.bg;
+            pnlSetProxies.BackColor = _p.bg;
+            pnlSetGeneral.BackColor = _p.bg;
+            pnlSetData.BackColor = _p.bg;
+            pnlSetSystem.BackColor = _p.bg;
             pnlDebug.BackColor = _p.bg;
             pnlCustomize.BackColor = _p.bg;
 
             tabBar.FillColor = _p.elevated;
             tabBar.BorderColor = _p.border;
 
-            UiCard[] cards = { cardNode, cardLaunch, cardSys, cardRunAny, cardSavedApps, cardSrvList, cardSrvProcs, cardSetProfile, cardSetOpts, cardCustList, cardCustEdit };
+            UiCard[] cards = { cardNode, cardLaunch, cardSys, cardRunAny, cardSavedApps, cardSrvList, cardSrvProcs, cardSetMenu, cardSetProfile, cardSetAppearance, cardSetOpts, cardSetData, cardSetAbout, cardCustList, cardCustEdit };
             foreach (var c in cards)
             {
                 c.FillColor = _p.card;
@@ -7217,21 +7390,21 @@ namespace AntigravityProxyApp
                 c.BackColor = _p.card;
             }
 
-            Label[] inkLabels = { lblTitle, lblStatus, lblLaunchTitle, lblRunTitle, lblSavedTitle, lblSrvHttp, lblSrvSocks, lblSrvSys, lblSrvPac, lblSrvPatch, lblSrvTun, lblSrvProcsTitle, lblSetTitle, lblSetOptsTitle, lblDbgTitle, lblCustTitle };
+            Label[] inkLabels = { lblTitle, lblStatus, lblLaunchTitle, lblRunTitle, lblSavedTitle, lblSrvHttp, lblSrvSocks, lblSrvSys, lblSrvPac, lblSrvPatch, lblSrvTun, lblSrvProcsTitle, lblSetTitle, lblSetOptsTitle, lblSetThemeTitle, lblSetExpTitle, lblSetImpTitle, lblSetAppTitle, lblSetDbgTitle, lblDbgTitle, lblCustTitle };
             foreach (var l in inkLabels) { l.ForeColor = _p.ink; l.BackColor = Color.Transparent; }
 
-            Label[] mutedLabels = { lblHeaderStatus, lblDetail, lblNodeMeta, lblPatch, lblApp, lblRunPath, lblRunArgs, lblRunFeedback, lblSrvHttpVal, lblSrvSocksVal, lblSrvSysVal, lblSrvPacVal, lblSrvPatchVal, lblSrvTunVal, lblSrvProcsVal, lblSrvConflict, lblVersion, lblSetNote, lblSetName, lblSetProto, lblSetH, lblSetPt, lblSetU, lblSetPw, lblCustName };
+            Label[] mutedLabels = { lblHeaderStatus, lblDetail, lblNodeMeta, lblPatch, lblApp, lblRunPath, lblRunArgs, lblRunFeedback, lblSrvHttpVal, lblSrvSocksVal, lblSrvSysVal, lblSrvPacVal, lblSrvPatchVal, lblSrvTunVal, lblSrvProcsVal, lblSrvConflict, lblVersion, lblSetNote, lblSetDataNote, lblSetName, lblSetProto, lblSetH, lblSetPt, lblSetU, lblSetPw, lblSetThemeDesc, lblSetPacDesc, lblSetAutostartDesc, lblSetAutoUpdateDesc, lblSetExpDesc, lblSetImpDesc, lblSetAppDesc, lblSetDbgDesc, lblCustName };
             foreach (var l in mutedLabels) { l.ForeColor = _p.muted; l.BackColor = Color.Transparent; }
             lblDbgCopied.ForeColor = _p.ok;
             lblDbgCopied.BackColor = Color.Transparent;
 
             chkChromiumFlag.ForeColor = _p.muted;
             chkChromiumFlag.BackColor = Color.Transparent;
-            chkSetAutoUpdate.ForeColor = _p.muted;
+            chkSetAutoUpdate.ForeColor = _p.ink;
             chkSetAutoUpdate.BackColor = Color.Transparent;
-            chkSetAuthPac.ForeColor = _p.muted;
+            chkSetAuthPac.ForeColor = _p.ink;
             chkSetAuthPac.BackColor = Color.Transparent;
-            chkSetAutostart.ForeColor = _p.muted;
+            chkSetAutostart.ForeColor = _p.ink;
             chkSetAutostart.BackColor = Color.Transparent;
             chkCustVisible.ForeColor = _p.ink;
             chkCustVisible.BackColor = Color.Transparent;
@@ -7313,6 +7486,7 @@ namespace AntigravityProxyApp
             }
 
             StyleTabs();
+            StyleSettingsSubTabs();
             UpdateSysProxyButton();
             UpdateVpnModeButton();
             Invalidate(true);
