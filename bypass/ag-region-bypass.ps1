@@ -30,7 +30,7 @@ $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
 $script:Tool = 'ag-region-bypass'
-$script:Ver  = '1.2.0'
+$script:Ver  = '1.2.1'
 
 # Аргументы, переданные скрипту (при -File все попадают сюда как строки).
 $script:RawArgs = @($args)
@@ -194,18 +194,75 @@ function Get-Latin1 {
     return $script:_enc
 }
 
-# Поиск байтового паттерна (с маской) в данных. Возвращает int[] смещений.
+# -----------------------------------------------------------------------------
+# Быстрый байтовый поиск через скомпилированный C# (Boyer-Moore-Horspool).
+# Если Add-Type недоступен (ConstrainedLanguage) — фолбэк на строковый поиск.
+# -----------------------------------------------------------------------------
+$script:_bsSource = @'
+using System;
+using System.Collections.Generic;
+public static class ByteSearch {
+    // Находит все вхождения pattern (с маской mask) в data. BMH по ведущему
+    // фиксированному префиксу + проверка остальных байт по маске.
+    public static List<int> FindAll(byte[] data, byte[] pattern, bool[] mask) {
+        var list = new List<int>();
+        int n = pattern.Length;
+        if (data == null || data.Length < n) return list;
+        int prefixLen = 0;
+        while (prefixLen < n && !mask[prefixLen]) prefixLen++;
+        if (prefixLen == 0) return list;
+        int m = prefixLen;
+        int[] bc = new int[256];
+        for (int i = 0; i < 256; i++) bc[i] = m;
+        for (int i = 0; i < m - 1; i++) bc[pattern[i]] = m - 1 - i;
+        int limit = data.Length - n;
+        int pos = 0;
+        while (pos <= limit) {
+            int j = m - 1;
+            while (j >= 0 && data[pos + j] == pattern[j]) j--;
+            if (j < 0) {
+                bool ok = true;
+                for (int k = m; k < n; k++) {
+                    if (!mask[k] && data[pos + k] != pattern[k]) { ok = false; break; }
+                }
+                if (ok) list.Add(pos);
+                pos++;
+            } else {
+                pos += bc[data[pos + m - 1]];
+            }
+        }
+        return list;
+    }
+}
+'@
+$script:_bsOk = $false
+function Ensure-ByteSearch {
+    if ($script:_bsOk) { return }
+    try {
+        if (-not ('ByteSearch' -as [type])) {
+            Add-Type -TypeDefinition $script:_bsSource -Language CSharp
+        }
+        $script:_bsOk = $true
+    } catch {
+        $script:_bsOk = $false
+    }
+}
+
+# Поиск байтового паттерна (с маской). Возвращает int[] смещений.
 function Find-Pattern([byte[]]$data, [byte[]]$pattern, [bool[]]$mask, $enc) {
+    Ensure-ByteSearch
+    if ($script:_bsOk) {
+        return [ByteSearch]::FindAll($data, $pattern, $mask)
+    }
+    # фолбэк: Latin1-строка + IndexOf (медленнее, но работает без Add-Type)
     $n = $pattern.Length
     $prefixLen = 0
     while ($prefixLen -lt $n -and -not $mask[$prefixLen]) { $prefixLen++ }
     if ($prefixLen -eq 0) { throw 'signature has no fixed prefix' }
-
     $hay = $enc.GetString($data)
     $prefix = New-Object byte[] $prefixLen
     [Array]::Copy($pattern, 0, $prefix, 0, $prefixLen)
     $needle = $enc.GetString($prefix)
-
     $list = [System.Collections.Generic.List[int]]::new()
     $pos = $hay.IndexOf($needle)
     while ($pos -ge 0) {
@@ -220,17 +277,27 @@ function Find-Pattern([byte[]]$data, [byte[]]$pattern, [bool[]]$mask, $enc) {
 }
 
 # -----------------------------------------------------------------------------
-# Инспекция одного файла набором сигнатур.
+# Инспекция одного файла набором сигнатур (с кэшем по размеру+mtime).
 # -----------------------------------------------------------------------------
+$script:_inspectCache = @{}
+
 function Inspect-Target([string]$path, [object[]]$sigs, $enc) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         return @{ Status = 'missing'; Sites = 0; Kind = '' }
     }
+    # Кэш: повторный показ меню не перечитывает 230-МБ файл заново.
+    $fi = [System.IO.FileInfo]::new($path)
+    $cacheKey = "$path|$($fi.Length)|$($fi.LastWriteTimeUtc.Ticks)"
+    if ($script:_inspectCache.ContainsKey($cacheKey)) {
+        return $script:_inspectCache[$cacheKey]
+    }
+
     $data = [System.IO.File]::ReadAllBytes($path)
     if ($data.Length -eq 0) {
-        return @{ Status = 'unsupported'; Sites = 0; Kind = $sigs[0].Kind }
+        $r = @{ Status = 'unsupported'; Sites = 0; Kind = $sigs[0].Kind }
+        $script:_inspectCache[$cacheKey] = $r
+        return $r
     }
-    # Считаем суммарно по всем гейтам: если хоть один гейт stock -> stock.
     $stockSites = 0; $patchedSites = 0; $matched = $false
     foreach ($s in $sigs) {
         $off = @(Find-Pattern $data $s.Search $s.Mask $enc)
@@ -238,9 +305,11 @@ function Inspect-Target([string]$path, [object[]]$sigs, $enc) {
         $m = @(Find-Pattern $data $s.Marker $s.Mask $enc)
         if ($m.Count -gt 0) { $patchedSites += $m.Count; $matched = $true }
     }
-    if (-not $matched) { return @{ Status = 'unsupported'; Sites = 0; Kind = $sigs[0].Kind } }
-    if ($stockSites -gt 0) { return @{ Status = 'stock'; Sites = $stockSites; Kind = $sigs[0].Kind } }
-    return @{ Status = 'patched'; Sites = $patchedSites; Kind = $sigs[0].Kind }
+    if (-not $matched) { $r = @{ Status = 'unsupported'; Sites = 0; Kind = $sigs[0].Kind } }
+    elseif ($stockSites -gt 0) { $r = @{ Status = 'stock'; Sites = $stockSites; Kind = $sigs[0].Kind } }
+    else { $r = @{ Status = 'patched'; Sites = $patchedSites; Kind = $sigs[0].Kind } }
+    $script:_inspectCache[$cacheKey] = $r
+    return $r
 }
 
 # -----------------------------------------------------------------------------
