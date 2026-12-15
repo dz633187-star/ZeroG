@@ -2017,7 +2017,7 @@ namespace AntigravityProxyApp
 
     public class AppCore
     {
-        public const string AppVersion = "2.2.0";
+        public const string AppVersion = "2.2.1";
         private const string RepoOwner = "dz633187-star";
         private const string RepoName = "ZeroG";
 

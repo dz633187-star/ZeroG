@@ -1,5 +1,5 @@
 {
-  "version": "2.2.0",
-  "downloadUrl": "https://github.com/dz633187-star/ZeroG/releases/download/v2.2.0/AntigravityProxy.exe",
-  "notes": "Fail-Closed Kill Switch через Windows Defender Firewall (режимы приложений, TUN и строгий системный режим), watchdog проверки прокси с автопереключением профиля и разделом Настройки → Защита."
+  "version": "2.2.1",
+  "downloadUrl": "https://github.com/dz633187-star/ZeroG/releases/download/v2.2.1/AntigravityProxy.exe",
+  "notes": "Отдельная вкладка «Защита» в боковом меню с автопоиском установленных программ и поиском по списку, исправление правила loopback для Windows Firewall и отмены автоблокировки браузеров из сохранённых сайтов, исправление прокрутки колёсиком мыши."
 }
