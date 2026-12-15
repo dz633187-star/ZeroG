@@ -8,7 +8,7 @@ $paths = @(
 
 foreach ($p in $paths) {
     if (-not (Test-Path $p)) { "missing: $p" | Add-Content $out; continue }
-    $name = 'AGDNS-NoDirect-' + (Split-Path $p -Leaf)
+    $name = 'ZeroG-NoDirect-' + (Split-Path $p -Leaf)
     Remove-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue
     New-NetFirewallRule -DisplayName $name -Direction Outbound -Program $p `
         -Protocol TCP -RemotePort 443 -RemoteAddress Any -Action Block -Profile Any | Out-Null

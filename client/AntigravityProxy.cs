@@ -1156,7 +1156,6 @@ namespace AntigravityProxyApp
         public int XrayPid { get; set; }
         public bool SysProxyOn { get; set; }
         public string SysProxyServer { get; set; }
-        public bool AgdnsUp { get; set; }
         public bool? PatchApplied { get; set; }
         public string AntigravityPath { get; set; }
         public bool AntigravityRunning { get; set; }
@@ -3862,11 +3861,9 @@ namespace AntigravityProxyApp
 
             var tHttp = Task.Run(() => TestPort(10809, 250));
             var tSocks = Task.Run(() => TestPort(10808, 250));
-            var tDns = Task.Run(() => TestPort(53, 250));
-            Task.WhenAll(tHttp, tSocks, tDns).GetAwaiter().GetResult();
+            Task.WhenAll(tHttp, tSocks).GetAwaiter().GetResult();
             snap.XrayHttpUp = tHttp.Result;
             snap.XraySocksUp = tSocks.Result;
-            snap.AgdnsUp = tDns.Result;
 
             snap.PacRunning = PacServer.IsRunning;
             snap.PacPort = PacServer.Port;
@@ -4710,7 +4707,6 @@ namespace AntigravityProxyApp
             sb.AppendLine("Windows System Proxy: " + (sysOn ? ("ENABLED -> " + sysSrv) : "DISABLED"));
             string pacUrl = PacServer.GetRegistryAutoConfig();
             sb.AppendLine("Browser Auth PAC: " + (PacServer.IsRunning ? ("RUNNING :" + PacServer.Port) : "STOPPED") + (string.IsNullOrEmpty(pacUrl) ? "" : (" | AutoConfigURL=" + pacUrl)));
-            sb.AppendLine("AGDNS 127.0.0.1:53: " + (TestPort(53, 300) ? "LISTENING" : "CLOSED"));
             try
             {
                 var agd = Process.GetProcessesByName("ag_dns");
@@ -5896,7 +5892,7 @@ namespace AntigravityProxyApp
         private Label lblSrvPatch, lblSrvPatchVal, lblSrvTun, lblSrvTunVal, lblSrvKs, lblSrvKsVal;
         private Label lblSrvProcsTitle, lblSrvProcsVal, lblSrvConflict, lblVersion;
         private UiButton btnSrvRestartXray, btnSrvToggleSys, btnSrvTogglePac, btnSrvPatch, btnSrvToggleTun, btnSrvToggleKs, btnSrvRefresh, btnCheckUpdate, btnClearEnv;
-        private bool _conflictIsAgDns = false;
+        private bool _conflictIsAgUnlocker = false;
 
         private NotifyIcon notifyIcon;
         private Icon _baseTrayIcon;
@@ -8173,7 +8169,7 @@ namespace AntigravityProxyApp
             btnClearEnv.Click += async (s, e) =>
             {
                 btnClearEnv.Enabled = false;
-                if (_conflictIsAgDns)
+                if (_conflictIsAgUnlocker)
                 {
                     btnClearEnv.Text = "Остановка…";
                     await Task.Run(() => AppCore.StopAgUnlocker());
@@ -10040,7 +10036,7 @@ namespace AntigravityProxyApp
 
             if (snap.AgUnlockerConflict)
             {
-                _conflictIsAgDns = true;
+                _conflictIsAgUnlocker = true;
                 btnClearEnv.Text = "Остановить";
                 btnClearEnv.Visible = true;
                 lblSrvConflict.Text = "Найден ag_dns (AGUnlocker) — конфликт";
@@ -10048,7 +10044,7 @@ namespace AntigravityProxyApp
             }
             else if (hasGlobalEnv)
             {
-                _conflictIsAgDns = false;
+                _conflictIsAgUnlocker = false;
                 btnClearEnv.Text = "Очистить Env";
                 btnClearEnv.Visible = true;
                 lblSrvConflict.Text = "Глобальные Env: " + string.Join(", ", snap.GlobalProxyEnvVars.ToArray());
@@ -10056,7 +10052,7 @@ namespace AntigravityProxyApp
             }
             else
             {
-                _conflictIsAgDns = false;
+                _conflictIsAgUnlocker = false;
                 btnClearEnv.Visible = false;
                 lblSrvConflict.Text = "Конфликтующих служб и глобальных Env не обнаружено";
                 lblSrvConflict.ForeColor = _p.muted;

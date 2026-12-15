@@ -8,7 +8,7 @@ $paths = @(
 )
 foreach ($p in $paths) {
     if (-not (Test-Path $p)) { continue }
-    $name = 'AGDNS-NoQUIC-' + (Split-Path $p -Leaf)
+    $name = 'ZeroG-NoQUIC-' + (Split-Path $p -Leaf)
     Remove-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue
     New-NetFirewallRule -DisplayName $name -Direction Outbound -Program $p `
         -Protocol UDP -RemotePort 443 -RemoteAddress Any -Action Block -Profile Any | Out-Null

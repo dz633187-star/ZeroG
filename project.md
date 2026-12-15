@@ -14,7 +14,7 @@
 2. [Структура репозитория](#2-структура-репозитория)
 3. [Windows-клиент (`client/`)](#3-windows-клиент-client)
 4. [Android-приложение (`android/`)](#4-android-приложение-android)
-5. [AGDNS (`agdns/`) и вспомогательные скрипты (`tools/`)](#5-agdns-agdns-и-вспомогательные-скрипты-tools)
+5. [Вспомогательные скрипты (`tools/`)](#5-вспомогательные-скрипты-tools)
 6. [Система обновлений: как работает и как обновлять](#6-система-обновлений-как-работает-и-как-обновлять)
 7. [Сборка проекта из исходников](#7-сборка-проекта-из-исходников)
 8. [Git и публикация релизов (GitHub Releases + ProjHub)](#8-git-и-публикация-релизов-github-releases--projhub)
@@ -90,7 +90,6 @@ ProxyVpnService (tun0: 10.10.10.2/30, MTU 8500, DNS 8.8.8.8 / 1.1.1.1)
 | `android/app/src/main/java/com/antigravity/proxy/vpn/ProxyVpnService.kt`, `ProxyTileService.kt` | Android `VpnService` + нативный `hev-socks5-tunnel.aar` и плитка быстрых настроек Quick Settings. |
 | `android/app/src/main/java/com/antigravity/proxy/net/LocalHttpToSocksBridge.kt`, `ProxyTester.kt` | Локальный SOCKS5→HTTP мост с DoH-резолвером и TTL-кэшем, тестер IP/пинга/скорости. |
 | `android/AntigravityProxy-android.apk` | Готовый отладочный APK, дублируется в GitHub Releases. |
-| `agdns/` | Опциональный локальный Python DoH DNS-сервер (`agdns.py`) на порт `53` с автоустановкой задачи и `watchdog.ps1`. |
 | `tools/` | Скрипты ручной диагностики и правил Firewall (`diag.ps1`, `block-quic.ps1`, `block-direct.ps1`, `unblock-direct.ps1`, `enable-log.ps1`). |
 | `docs/NOTES.md`, `docs/img/` | Хронология диагностики сети в РФ и скриншоты интерфейса. |
 | `README.md`, `LICENSE`, `project.md`, `.gitignore` | Описание проекта, лицензия MIT, текущая полная документация и исключения Git. |
@@ -143,7 +142,6 @@ ProxyVpnService (tun0: 10.10.10.2/30, MTU 8500, DNS 8.8.8.8 / 1.1.1.1)
 - `Локальный Xray (SOCKS5 :10808)` (TCP + UDP).
 - `Системный прокси Windows` (включая обнаружение стороннего прокси).
 - `Браузер для входа (Google PAC)` (активен при выключенном системном прокси).
-- `AGDNS (Локальный DoH :53)`.
 - `Патч Antigravity` (`language_server.exe`).
 - `VPN на всё (TUN)`.
 - **Активные процессы:** `Antigravity`, `language_server`, `Telegram`, `OpenCode`.
@@ -173,7 +171,7 @@ ProxyVpnService (tun0: 10.10.10.2/30, MTU 8500, DNS 8.8.8.8 / 1.1.1.1)
 ### 3.5. Оптимизации производительности и надёжности на Windows
 - **`UiFonts`:** все используемые шрифты кэшируются статически — нет утечки GDI-дескрипторов при переключении вкладок и перерисовке `UiListBox`.
 - **`_patchCache` в `TestPatched`:** результат сканирования `language_server.exe` кэшируется по `(путь, размер, LastWriteTimeUtc)`, исключая повторное чтение 50–150 МБ бинарника.
-- **Оптимизированный `CollectServices()`:** порты `10809`, `10808`, `53` проверяются параллельно (`Task.WhenAll`), а список процессов снимается за один вызов `Process.GetProcesses()` с освобождением каждого `Process` в `finally`.
+- **Оптимизированный `CollectServices()`:** порты `10809` и `10808` проверяются параллельно (`Task.WhenAll`), а список процессов снимается за один вызов `Process.GetProcesses()` с освобождением каждого `Process` в `finally`.
 - **Без дедлока `stderr` у Xray:** `RestartXray()` читает `stderr` асинхронно через `ErrorDataReceived` + `BeginErrorReadLine()` в ограниченный буфер (до 2048 символов).
 - **Неблокирующий запуск Antigravity:** перезапуск и пауза ожидания перед `StartWithProxyEnv` вынесены из UI-потока в `async`/`Task.Run`.
 
@@ -202,19 +200,11 @@ ProxyVpnService (tun0: 10.10.10.2/30, MTU 8500, DNS 8.8.8.8 / 1.1.1.1)
 
 ---
 
-## 5. AGDNS (`agdns/`) и вспомогательные скрипты (`tools/`)
+## 5. Вспомогательные скрипты (`tools/`)
 
-### 5.1. Локальный DoH-резолвер (`agdns/`)
-Создавался на раннем этапе диагностики (до перехода на проксирование через Xray). В текущей схеме с Xray-прокси и TUN необязателен, но отслеживается во вкладке «Сервисы» на порту `53`.
-- `agdns/agdns.py` — DoH-сервер на стандартной библиотеке Python 3.8+ (`dns.google`, `cloudflare-dns.com`, `dns.adguard-dns.com` по IP, отбрасывание заглушек `127.0.0.0/8` и `0.0.0.0`, кэш TTL 30–3600 с).
-- `install.cmd` / `install.ps1` — установка в `C:\ProgramData\AGDNS`, задачи планировщика `AGDNS` и `AGDNS-Watchdog` (каждые 5 мин).
-- `check.cmd` / `check.ps1` — проверка работы `127.0.0.1:53` и резолва доменов Google.
-- `uninstall.cmd` / `uninstall.ps1` — полный откат DNS из `dns-backup.json` и удаление задач.
-
-### 5.2. Утилиты отладки (`tools/`)
 - `tools/diag.ps1` — быстрая консольная проверка порта `10809`, выходного IP, ответа `daily-cloudcode-pa.googleapis.com`, состояния задач AGUnlocker и подключений `language_server.exe` к `:10809`.
-- `tools/block-quic.ps1` — добавляет правила Windows Firewall (`AGDNS-NoQUIC-*`) на блокировку исходящего UDP/443 для `Antigravity.exe` и `language_server.exe`.
-- `tools/block-direct.ps1` / `tools/unblock-direct.ps1` — добавляет/удаляет правила `AGDNS-NoDirect-*` (блокировка прямого TCP/443 для проверки, что весь трафик идёт строго через прокси).
+- `tools/block-quic.ps1` — добавляет правила Windows Firewall (`ZeroG-NoQUIC-*`) на блокировку исходящего UDP/443 для `Antigravity.exe` и `language_server.exe`.
+- `tools/block-direct.ps1` / `tools/unblock-direct.ps1` — добавляет/удаляет правила `ZeroG-NoDirect-*` (блокировка прямого TCP/443 для проверки, что весь трафик идёт строго через прокси).
 - `tools/enable-log.ps1` — включает `access.log` и `loglevel = info` в `%LocalAppData%\XrayNL\config.json`.
 
 ---

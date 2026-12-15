@@ -20,9 +20,9 @@ $code = & curl.exe -s -o NUL -w "%{http_code}" --max-time 15 --proxy $proxy "htt
 " daily-cloudcode-pa -> HTTP $code (401/404 = доступ есть, отказ будет только по аккаунту)"
 
 "=== 4. Анлокер выключен? ==="
-$agdns = Get-ScheduledTask -TaskName 'AG Unlocker DNS'
+$unlockerDns = Get-ScheduledTask -TaskName 'AG Unlocker DNS'
 $wd    = Get-ScheduledTask -TaskName 'AG Unlocker Watchdog'
-" AG Unlocker DNS:      $($agdns.State)"
+" AG Unlocker DNS:      $($unlockerDns.State)"
 " AG Unlocker Watchdog: $($wd.State)"
 if (Get-Process ag_dns -ErrorAction SilentlyContinue) { " ag_dns.exe: ЗАПУЩЕН (плохо)" } else { " ag_dns.exe: не запущен (хорошо)" }
 
