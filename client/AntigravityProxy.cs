@@ -10,6 +10,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
@@ -118,6 +119,100 @@ namespace AntigravityProxyApp
         }
     }
 
+    public class KillSwitchSettings
+    {
+        public bool enabled { get; set; }
+        public string mode { get; set; } // "apps", "system_tun", "system_always"
+        public bool allowLan { get; set; }
+        public bool strictKeepOnExit { get; set; }
+        public bool autoFailover { get; set; }
+        public int checkIntervalSec { get; set; }
+        public bool protectBuiltInApps { get; set; }
+        public bool protectSavedApps { get; set; }
+        public List<string> extraApps { get; set; }
+
+        public KillSwitchSettings()
+        {
+            enabled = false;
+            mode = "apps";
+            allowLan = true;
+            strictKeepOnExit = false;
+            autoFailover = true;
+            checkIntervalSec = 10;
+            protectBuiltInApps = true;
+            protectSavedApps = true;
+            extraApps = new List<string>();
+        }
+
+        public string NormalizedMode()
+        {
+            string m = (mode ?? "").Trim().ToLowerInvariant();
+            if (m == "system_tun" || m == "system_always" || m == "apps") return m;
+            return "apps";
+        }
+
+        public KillSwitchSettings Clone()
+        {
+            return new KillSwitchSettings
+            {
+                enabled = this.enabled,
+                mode = this.NormalizedMode(),
+                allowLan = this.allowLan,
+                strictKeepOnExit = this.strictKeepOnExit,
+                autoFailover = this.autoFailover,
+                checkIntervalSec = this.checkIntervalSec < 5 ? 5 : (this.checkIntervalSec > 60 ? 60 : this.checkIntervalSec),
+                protectBuiltInApps = this.protectBuiltInApps,
+                protectSavedApps = this.protectSavedApps,
+                extraApps = this.extraApps != null ? new List<string>(this.extraApps) : new List<string>()
+            };
+        }
+    }
+
+    public enum KillSwitchState
+    {
+        Disabled = 0,
+        Standby = 1,
+        Armed = 2,
+        Failover = 3,
+        Locked = 4
+    }
+
+    public class KillSwitchSnapshot
+    {
+        public KillSwitchState State { get; set; }
+        public int ActiveRulesCount { get; set; }
+        public int ProtectedAppsCount { get; set; }
+        public bool HasLingeringLock { get; set; }
+        public bool RequiresAdmin { get; set; }
+        public string Mode { get; set; }
+        public string LastError { get; set; }
+    }
+
+    public class KillSwitchStateFile
+    {
+        public bool systemPolicyModified { get; set; }
+        public int origOutDomain { get; set; }
+        public int origOutPrivate { get; set; }
+        public int origOutPublic { get; set; }
+        public bool origEnabledDomain { get; set; }
+        public bool origEnabledPrivate { get; set; }
+        public bool origEnabledPublic { get; set; }
+        public List<string> cachedProxyIps { get; set; }
+        public string lastMode { get; set; }
+
+        public KillSwitchStateFile()
+        {
+            origOutDomain = 1;
+            origOutPrivate = 1;
+            origOutPublic = 1;
+            origEnabledDomain = true;
+            origEnabledPrivate = true;
+            origEnabledPublic = true;
+            cachedProxyIps = new List<string>();
+            lastMode = "apps";
+        }
+    }
+
     public class AppSettings
     {
         public string theme { get; set; }
@@ -128,6 +223,7 @@ namespace AntigravityProxyApp
         public bool? showPatchCard { get; set; }
         public bool? autoCheckUpdates { get; set; }
         public bool? authBrowserProxy { get; set; }
+        public KillSwitchSettings killSwitch { get; set; }
 
         public AppSettings()
         {
@@ -139,6 +235,7 @@ namespace AntigravityProxyApp
             showPatchCard = true;
             autoCheckUpdates = true;
             authBrowserProxy = true;
+            killSwitch = new KillSwitchSettings();
         }
     }
 
@@ -1140,6 +1237,637 @@ namespace AntigravityProxyApp
         }
     }
 
+    public static class KillSwitchManager
+    {
+        private const string RulePrefix = "ZeroG_KS_";
+        private const string RuleGroup = "ZeroG Kill Switch";
+        private const int PROFILE_DOMAIN = 1;
+        private const int PROFILE_PRIVATE = 2;
+        private const int PROFILE_PUBLIC = 4;
+        private const int DIR_OUT = 2;
+        private const int ACTION_BLOCK = 0;
+        private const int ACTION_ALLOW = 1;
+        private const int PROTO_TCP = 6;
+        private const int PROTO_UDP = 17;
+
+        private static readonly object _ksLock = new object();
+        public static volatile KillSwitchState CurrentState = KillSwitchState.Disabled;
+        public static volatile string LastError = "";
+
+        public static string StateFile
+        {
+            get { return Path.Combine(AppCore.AppRoot, "ks_state.json"); }
+        }
+
+        private static object CreateFwPolicy()
+        {
+            Type t = Type.GetTypeFromProgID("HNetCfg.FwPolicy2");
+            if (t == null) throw new InvalidOperationException("HNetCfg.FwPolicy2 COM type unavailable");
+            return Activator.CreateInstance(t);
+        }
+
+        private static object CreateFwRule()
+        {
+            Type t = Type.GetTypeFromProgID("HNetCfg.FwRule");
+            if (t == null) throw new InvalidOperationException("HNetCfg.FwRule COM type unavailable");
+            return Activator.CreateInstance(t);
+        }
+
+        private static object ComGet(object obj, string prop)
+        {
+            return obj.GetType().InvokeMember(prop, BindingFlags.GetProperty, null, obj, null);
+        }
+
+        private static void ComSet(object obj, string prop, object val)
+        {
+            obj.GetType().InvokeMember(prop, BindingFlags.SetProperty, null, obj, new object[] { val });
+        }
+
+        private static object ComGetIdx(object obj, string prop, int idx)
+        {
+            return obj.GetType().InvokeMember(prop, BindingFlags.GetProperty, null, obj, new object[] { idx });
+        }
+
+        private static void ComSetIdx(object obj, string prop, int idx, object val)
+        {
+            obj.GetType().InvokeMember(prop, BindingFlags.SetProperty, null, obj, new object[] { idx, val });
+        }
+
+        private static object ComCall(object obj, string method, params object[] args)
+        {
+            return obj.GetType().InvokeMember(method, BindingFlags.InvokeMethod, null, obj, args);
+        }
+
+        public static KillSwitchStateFile LoadStateFile()
+        {
+            try
+            {
+                if (File.Exists(StateFile))
+                {
+                    string json = File.ReadAllText(StateFile, Encoding.UTF8);
+                    var ser = new JavaScriptSerializer();
+                    var st = ser.Deserialize<KillSwitchStateFile>(json);
+                    if (st != null)
+                    {
+                        if (st.cachedProxyIps == null) st.cachedProxyIps = new List<string>();
+                        return st;
+                    }
+                }
+            }
+            catch (Exception ex) { AppCore.Log("KS LoadStateFile: " + ex.Message); }
+            return null;
+        }
+
+        private static void SaveStateFile(KillSwitchStateFile st)
+        {
+            try
+            {
+                Directory.CreateDirectory(AppCore.AppRoot);
+                var ser = new JavaScriptSerializer();
+                File.WriteAllText(StateFile, ser.Serialize(st), new UTF8Encoding(false));
+            }
+            catch (Exception ex) { AppCore.Log("KS SaveStateFile: " + ex.Message); }
+        }
+
+        private static void DeleteStateFile()
+        {
+            try
+            {
+                if (File.Exists(StateFile)) File.Delete(StateFile);
+            }
+            catch { }
+        }
+
+        private static int CountRulesInternal(object policy)
+        {
+            int cnt = 0;
+            object rules = ComGet(policy, "Rules");
+            foreach (object r in (IEnumerable)rules)
+            {
+                string name = (ComGet(r, "Name") as string) ?? "";
+                string grp = (ComGet(r, "Grouping") as string) ?? "";
+                if (name.StartsWith(RulePrefix, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(grp, RuleGroup, StringComparison.OrdinalIgnoreCase))
+                {
+                    cnt++;
+                }
+            }
+            return cnt;
+        }
+
+        public static int CountActiveRules()
+        {
+            try
+            {
+                object policy = CreateFwPolicy();
+                return CountRulesInternal(policy);
+            }
+            catch { return 0; }
+        }
+
+        public static bool HasLingeringLock()
+        {
+            if (File.Exists(StateFile)) return true;
+            return CountActiveRules() > 0;
+        }
+
+        private static void RemoveAllOurRules(object policy)
+        {
+            object rules = ComGet(policy, "Rules");
+            var names = new List<string>();
+            foreach (object r in (IEnumerable)rules)
+            {
+                try
+                {
+                    string name = (ComGet(r, "Name") as string) ?? "";
+                    string grp = (ComGet(r, "Grouping") as string) ?? "";
+                    if (name.StartsWith(RulePrefix, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(grp, RuleGroup, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!string.IsNullOrEmpty(name)) names.Add(name);
+                    }
+                }
+                catch { }
+            }
+            foreach (var n in names)
+            {
+                try { ComCall(rules, "Remove", n); } catch { }
+            }
+        }
+
+        private static void AddRule(object rules, string name, int action, string appPath, string remoteAddrs, int proto, string remotePorts, string interfaceName)
+        {
+            object rule = CreateFwRule();
+            ComSet(rule, "Name", name);
+            ComSet(rule, "Grouping", RuleGroup);
+            ComSet(rule, "Description", "ZeroG Fail-Closed Kill Switch rule");
+            ComSet(rule, "Direction", DIR_OUT);
+            ComSet(rule, "Action", action);
+            ComSet(rule, "Profiles", int.MaxValue);
+            ComSet(rule, "Enabled", true);
+            if (!string.IsNullOrEmpty(appPath)) ComSet(rule, "ApplicationName", appPath);
+            if (!string.IsNullOrEmpty(remoteAddrs)) ComSet(rule, "RemoteAddresses", remoteAddrs);
+            if (proto > 0) ComSet(rule, "Protocol", proto);
+            if (!string.IsNullOrEmpty(remotePorts)) ComSet(rule, "RemotePorts", remotePorts);
+            if (!string.IsNullOrEmpty(interfaceName))
+            {
+                ComSet(rule, "Interfaces", new object[] { interfaceName });
+            }
+            ComCall(rules, "Add", rule);
+        }
+
+        private static void EnsureBaselineSaved(object policy, string mode, List<string> cachedIps)
+        {
+            var existing = LoadStateFile();
+            if (existing != null && existing.systemPolicyModified)
+            {
+                if (cachedIps != null && cachedIps.Count > 0)
+                {
+                    existing.cachedProxyIps = cachedIps;
+                    existing.lastMode = mode;
+                    SaveStateFile(existing);
+                }
+                return;
+            }
+
+            var st = existing ?? new KillSwitchStateFile();
+            st.systemPolicyModified = true;
+            st.lastMode = mode;
+            if (cachedIps != null && cachedIps.Count > 0) st.cachedProxyIps = cachedIps;
+            try { st.origOutDomain = Convert.ToInt32(ComGetIdx(policy, "DefaultOutboundAction", PROFILE_DOMAIN)); } catch { st.origOutDomain = 1; }
+            try { st.origOutPrivate = Convert.ToInt32(ComGetIdx(policy, "DefaultOutboundAction", PROFILE_PRIVATE)); } catch { st.origOutPrivate = 1; }
+            try { st.origOutPublic = Convert.ToInt32(ComGetIdx(policy, "DefaultOutboundAction", PROFILE_PUBLIC)); } catch { st.origOutPublic = 1; }
+            try { st.origEnabledDomain = Convert.ToBoolean(ComGetIdx(policy, "FirewallEnabled", PROFILE_DOMAIN)); } catch { st.origEnabledDomain = true; }
+            try { st.origEnabledPrivate = Convert.ToBoolean(ComGetIdx(policy, "FirewallEnabled", PROFILE_PRIVATE)); } catch { st.origEnabledPrivate = true; }
+            try { st.origEnabledPublic = Convert.ToBoolean(ComGetIdx(policy, "FirewallEnabled", PROFILE_PUBLIC)); } catch { st.origEnabledPublic = true; }
+            SaveStateFile(st);
+        }
+
+        private static void RestoreSystemOutboundIfNeeded(object policy)
+        {
+            var st = LoadStateFile();
+            if (st != null && st.systemPolicyModified)
+            {
+                int dOut = (st.origOutDomain == 0 || st.origOutDomain == 1) ? st.origOutDomain : 1;
+                int prOut = (st.origOutPrivate == 0 || st.origOutPrivate == 1) ? st.origOutPrivate : 1;
+                int puOut = (st.origOutPublic == 0 || st.origOutPublic == 1) ? st.origOutPublic : 1;
+                try { ComSetIdx(policy, "DefaultOutboundAction", PROFILE_DOMAIN, dOut); } catch { }
+                try { ComSetIdx(policy, "DefaultOutboundAction", PROFILE_PRIVATE, prOut); } catch { }
+                try { ComSetIdx(policy, "DefaultOutboundAction", PROFILE_PUBLIC, puOut); } catch { }
+                try { ComSetIdx(policy, "FirewallEnabled", PROFILE_DOMAIN, st.origEnabledDomain); } catch { }
+                try { ComSetIdx(policy, "FirewallEnabled", PROFILE_PRIVATE, st.origEnabledPrivate); } catch { }
+                try { ComSetIdx(policy, "FirewallEnabled", PROFILE_PUBLIC, st.origEnabledPublic); } catch { }
+                st.systemPolicyModified = false;
+                SaveStateFile(st);
+            }
+            else
+            {
+                // Safety: if outbound action is somehow stuck at Block (0) without state file, restore Allow (1)
+                try { if (Convert.ToInt32(ComGetIdx(policy, "DefaultOutboundAction", PROFILE_DOMAIN)) == 0) ComSetIdx(policy, "DefaultOutboundAction", PROFILE_DOMAIN, 1); } catch { }
+                try { if (Convert.ToInt32(ComGetIdx(policy, "DefaultOutboundAction", PROFILE_PRIVATE)) == 0) ComSetIdx(policy, "DefaultOutboundAction", PROFILE_PRIVATE, 1); } catch { }
+                try { if (Convert.ToInt32(ComGetIdx(policy, "DefaultOutboundAction", PROFILE_PUBLIC)) == 0) ComSetIdx(policy, "DefaultOutboundAction", PROFILE_PUBLIC, 1); } catch { }
+            }
+        }
+
+        private static List<string> ResolveHostIps(string host)
+        {
+            var ips = new List<string>();
+            if (string.IsNullOrEmpty(host)) return ips;
+            string h = host.Trim();
+            IPAddress parsed;
+            if (IPAddress.TryParse(h, out parsed))
+            {
+                ips.Add(parsed.ToString());
+                return ips;
+            }
+            try
+            {
+                foreach (var a in Dns.GetHostAddresses(h))
+                {
+                    if (a.AddressFamily == AddressFamily.InterNetwork || a.AddressFamily == AddressFamily.InterNetworkV6)
+                    {
+                        string s = a.ToString();
+                        int pct = s.IndexOf('%');
+                        if (pct > 0) s = s.Substring(0, pct);
+                        if (!ips.Contains(s)) ips.Add(s);
+                    }
+                }
+            }
+            catch { }
+            return ips;
+        }
+
+        public static List<string> ResolveProtectedApps(AppSettings s)
+        {
+            var list = new List<string>();
+            var ks = (s != null && s.killSwitch != null) ? s.killSwitch : new KillSwitchSettings();
+            string selfExe = "";
+            string xrayExe = "";
+            try { selfExe = Path.GetFullPath(Application.ExecutablePath); } catch { }
+            try { string xr = AppCore.FindXrayExe(); if (!string.IsNullOrEmpty(xr)) xrayExe = Path.GetFullPath(xr); } catch { }
+
+            Action<string> addExe = p =>
+            {
+                if (string.IsNullOrEmpty(p)) return;
+                try
+                {
+                    string full = Path.GetFullPath(p.Trim().Trim('"'));
+                    if (!full.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return;
+                    if (!File.Exists(full)) return;
+                    if (!string.IsNullOrEmpty(selfExe) && string.Equals(full, selfExe, StringComparison.OrdinalIgnoreCase)) return;
+                    if (!string.IsNullOrEmpty(xrayExe) && string.Equals(full, xrayExe, StringComparison.OrdinalIgnoreCase)) return;
+                    foreach (var ex in list)
+                        if (string.Equals(ex, full, StringComparison.OrdinalIgnoreCase)) return;
+                    list.Add(full);
+                }
+                catch { }
+            };
+
+            if (ks.protectBuiltInApps)
+            {
+                try
+                {
+                    foreach (var ag in AppCore.FindAllAntigravityApps())
+                    {
+                        addExe(ag);
+                        foreach (var ls in AppCore.FindLanguageServers(ag)) addExe(ls);
+                    }
+                }
+                catch { }
+                try { addExe(AppCore.FindCodexApp()); } catch { }
+                try { addExe(AppCore.FindOpenCodeGui()); } catch { }
+                try { addExe(AppCore.FindOpenCodeCli()); } catch { }
+            }
+
+            if (ks.protectSavedApps && s != null && s.customApps != null)
+            {
+                foreach (var ca in s.customApps)
+                {
+                    if (ca != null) addExe(ca.path);
+                }
+            }
+
+            if (ks.extraApps != null)
+            {
+                foreach (var ep in ks.extraApps) addExe(ep);
+            }
+
+            return list;
+        }
+
+        public static KillSwitchSnapshot GetSnapshot(AppSettings settings)
+        {
+            var ks = (settings != null && settings.killSwitch != null) ? settings.killSwitch : new KillSwitchSettings();
+            int rules = CountActiveRules();
+            int apps = ResolveProtectedApps(settings).Count;
+            bool lingering = !ks.enabled && (File.Exists(StateFile) || rules > 0);
+            return new KillSwitchSnapshot
+            {
+                State = CurrentState,
+                ActiveRulesCount = rules,
+                ProtectedAppsCount = apps,
+                HasLingeringLock = lingering,
+                RequiresAdmin = !AppCore.IsRunAsAdmin(),
+                Mode = ks.NormalizedMode(),
+                LastError = LastError
+            };
+        }
+
+        public static void KillXrayProcesses()
+        {
+            try
+            {
+                foreach (var p in Process.GetProcessesByName("xray"))
+                {
+                    try
+                    {
+                        if (!p.HasExited)
+                        {
+                            p.Kill();
+                            p.WaitForExit(1500);
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        public static bool Apply(AppSettings settings, ProxyItem activeProxy, bool tunActive, bool lockedDown)
+        {
+            lock (_ksLock)
+            {
+                LastError = "";
+                var ks = (settings != null && settings.killSwitch != null) ? settings.killSwitch : new KillSwitchSettings();
+                string mode = ks.NormalizedMode();
+
+                if (!ks.enabled)
+                {
+                    return DisarmInternal();
+                }
+
+                if (mode == "system_tun" && !tunActive && !lockedDown)
+                {
+                    if (!AppCore.IsRunAsAdmin())
+                    {
+                        CurrentState = KillSwitchState.Standby;
+                        return true;
+                    }
+                    DisarmInternal();
+                    CurrentState = KillSwitchState.Standby;
+                    return true;
+                }
+
+                if (!AppCore.IsRunAsAdmin())
+                {
+                    LastError = "Требуются права администратора";
+                    return false;
+                }
+
+                try
+                {
+                    object policy = CreateFwPolicy();
+                    object rules = ComGet(policy, "Rules");
+
+                    if (mode == "apps")
+                    {
+                        RestoreSystemOutboundIfNeeded(policy);
+                        RemoveAllOurRules(policy);
+
+                        string remoteBlock = ks.allowLan
+                            ? "0.0.0.0-9.255.255.255,11.0.0.0-126.255.255.255,128.0.0.0-169.253.255.255,169.255.0.0-172.15.255.255,172.32.0.0-192.167.255.255,192.169.0.0-223.255.255.255,2000::/3"
+                            : "0.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255,2000::/3,fc00::/7,fe80::/10";
+
+                        var apps = ResolveProtectedApps(settings);
+                        for (int i = 0; i < apps.Count; i++)
+                        {
+                            AddRule(rules, RulePrefix + "Block_App_" + i, ACTION_BLOCK, apps[i], remoteBlock, 256, null, null);
+                        }
+
+                        var st = LoadStateFile() ?? new KillSwitchStateFile();
+                        st.systemPolicyModified = false;
+                        st.lastMode = mode;
+                        SaveStateFile(st);
+
+                        if (lockedDown)
+                        {
+                            KillXrayProcesses();
+                            CurrentState = KillSwitchState.Locked;
+                        }
+                        else
+                        {
+                            CurrentState = KillSwitchState.Armed;
+                        }
+                        AppCore.Log(string.Format("KS Apply(apps): {0} rule(s), lockedDown={1}", apps.Count, lockedDown));
+                        return true;
+                    }
+
+                    // System-wide mode ("system_always" or "system_tun")
+                    var prevState = LoadStateFile();
+                    var allProxyIps = new List<string>();
+                    var activeIps = new List<string>();
+                    if (activeProxy != null && !string.IsNullOrEmpty(activeProxy.host))
+                    {
+                        activeIps = ResolveHostIps(activeProxy.host);
+                        foreach (var ip in activeIps)
+                            if (!allProxyIps.Contains(ip)) allProxyIps.Add(ip);
+                    }
+                    if (ks.autoFailover && settings != null && settings.proxies != null)
+                    {
+                        foreach (var px in settings.proxies)
+                        {
+                            if (px != null && !string.IsNullOrEmpty(px.host))
+                            {
+                                foreach (var ip in ResolveHostIps(px.host))
+                                    if (!allProxyIps.Contains(ip)) allProxyIps.Add(ip);
+                            }
+                        }
+                    }
+                    if (prevState != null && prevState.cachedProxyIps != null)
+                    {
+                        foreach (var cip in prevState.cachedProxyIps)
+                            if (!string.IsNullOrEmpty(cip) && !allProxyIps.Contains(cip)) allProxyIps.Add(cip);
+                    }
+
+                    EnsureBaselineSaved(policy, mode, allProxyIps);
+                    RemoveAllOurRules(policy);
+
+                    // 1. Always allow loopback so local 127.0.0.1:10808/10809 & UI probes work
+                    AddRule(rules, RulePrefix + "Allow_Loopback", ACTION_ALLOW, null, "127.0.0.0/8,::1", 256, null, null);
+
+                    // 2. Optional LAN + DHCP
+                    if (ks.allowLan)
+                    {
+                        AddRule(rules, RulePrefix + "Allow_LAN", ACTION_ALLOW, null,
+                            "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,224.0.0.0/4,255.255.255.255,fe80::/10,fc00::/7",
+                            256, null, null);
+                        AddRule(rules, RulePrefix + "Allow_DHCP", ACTION_ALLOW, null, null, PROTO_UDP, "67-68", null);
+                    }
+
+                    // 3. Allow ZeroG process to health-probe configured proxies while locked
+                    if (allProxyIps.Count > 0)
+                    {
+                        string selfExe = Path.GetFullPath(Application.ExecutablePath);
+                        AddRule(rules, RulePrefix + "Allow_Self_Probes", ACTION_ALLOW, selfExe,
+                            string.Join(",", allProxyIps.ToArray()), PROTO_TCP, null, null);
+                    }
+
+                    // 4. When armed (not lockedDown), allow xray.exe to upstream proxy + allow AntigravityTUN interface if present
+                    if (!lockedDown)
+                    {
+                        string xrayExe = AppCore.FindXrayExe();
+                        if (!string.IsNullOrEmpty(xrayExe) && File.Exists(xrayExe) && activeIps.Count > 0)
+                        {
+                            string xrFull = Path.GetFullPath(xrayExe);
+                            string activePort = (activeProxy != null && !string.IsNullOrEmpty(activeProxy.port)) ? activeProxy.port.Trim() : null;
+                            string ipList = string.Join(",", activeIps.ToArray());
+                            AddRule(rules, RulePrefix + "Allow_Xray_Proxy_TCP", ACTION_ALLOW, xrFull, ipList, PROTO_TCP, activePort, null);
+                            if (activeProxy != null && activeProxy.NormalizedProtocol() == "socks")
+                            {
+                                AddRule(rules, RulePrefix + "Allow_Xray_Proxy_UDP", ACTION_ALLOW, xrFull, ipList, PROTO_UDP, activePort, null);
+                            }
+                        }
+
+                        if (AppCore.TestTunActive())
+                        {
+                            try
+                            {
+                                AddRule(rules, RulePrefix + "Allow_TUN", ACTION_ALLOW, null, null, 256, null, "AntigravityTUN");
+                            }
+                            catch (Exception tunEx)
+                            {
+                                AppCore.Log("KS Allow_TUN skipped: " + tunEx.Message);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        KillXrayProcesses();
+                    }
+
+                    // 5. Flip system outbound policy to BLOCK across all 3 profiles
+                    ComSetIdx(policy, "FirewallEnabled", PROFILE_DOMAIN, true);
+                    ComSetIdx(policy, "FirewallEnabled", PROFILE_PRIVATE, true);
+                    ComSetIdx(policy, "FirewallEnabled", PROFILE_PUBLIC, true);
+                    ComSetIdx(policy, "DefaultOutboundAction", PROFILE_DOMAIN, ACTION_BLOCK);
+                    ComSetIdx(policy, "DefaultOutboundAction", PROFILE_PRIVATE, ACTION_BLOCK);
+                    ComSetIdx(policy, "DefaultOutboundAction", PROFILE_PUBLIC, ACTION_BLOCK);
+
+                    CurrentState = lockedDown ? KillSwitchState.Locked : KillSwitchState.Armed;
+                    AppCore.Log(string.Format("KS Apply({0}): armed, lockedDown={1}, proxyIps={2}", mode, lockedDown, activeIps.Count));
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    LastError = ex.Message;
+                    AppCore.Log("KS Apply error: " + ex.ToString());
+                    return false;
+                }
+            }
+        }
+
+        public static bool EnterStrictExitLock(AppSettings settings, bool wasTunActive)
+        {
+            lock (_ksLock)
+            {
+                if (!AppCore.IsRunAsAdmin()) return false;
+                try
+                {
+                    var ks = (settings != null && settings.killSwitch != null) ? settings.killSwitch : new KillSwitchSettings();
+                    string mode = ks.NormalizedMode();
+                    if (mode == "system_tun" && !wasTunActive)
+                    {
+                        return DisarmInternal();
+                    }
+
+                    object policy = CreateFwPolicy();
+                    object rules = ComGet(policy, "Rules");
+                    if (mode == "apps")
+                    {
+                        // App block rules already stand; removing xray cuts local proxy bypass
+                        KillXrayProcesses();
+                        CurrentState = KillSwitchState.Locked;
+                        AppCore.Log("KS EnterStrictExitLock(apps): kept app block rules on exit");
+                        return true;
+                    }
+
+                    // For system modes: remove Xray & TUN allow rules, keep default outbound BLOCK + loopback/LAN
+                    var namesToRemove = new List<string>();
+                    foreach (object r in (IEnumerable)rules)
+                    {
+                        try
+                        {
+                            string n = (ComGet(r, "Name") as string) ?? "";
+                            if (n.StartsWith(RulePrefix + "Allow_Xray", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(n, RulePrefix + "Allow_TUN", StringComparison.OrdinalIgnoreCase))
+                            {
+                                namesToRemove.Add(n);
+                            }
+                        }
+                        catch { }
+                    }
+                    foreach (var n in namesToRemove)
+                    {
+                        try { ComCall(rules, "Remove", n); } catch { }
+                    }
+                    EnsureBaselineSaved(policy, mode, null);
+                    ComSetIdx(policy, "DefaultOutboundAction", PROFILE_DOMAIN, ACTION_BLOCK);
+                    ComSetIdx(policy, "DefaultOutboundAction", PROFILE_PRIVATE, ACTION_BLOCK);
+                    ComSetIdx(policy, "DefaultOutboundAction", PROFILE_PUBLIC, ACTION_BLOCK);
+                    KillXrayProcesses();
+                    CurrentState = KillSwitchState.Locked;
+                    AppCore.Log("KS EnterStrictExitLock(system): kept strict outbound block on exit");
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    LastError = ex.Message;
+                    AppCore.Log("KS EnterStrictExitLock error: " + ex.Message);
+                    return false;
+                }
+            }
+        }
+
+        public static bool Disarm()
+        {
+            lock (_ksLock)
+            {
+                return DisarmInternal();
+            }
+        }
+
+        private static bool DisarmInternal()
+        {
+            LastError = "";
+            if (!AppCore.IsRunAsAdmin())
+            {
+                if (HasLingeringLock())
+                {
+                    LastError = "Требуются права администратора для снятия блокировки";
+                    return false;
+                }
+                CurrentState = KillSwitchState.Disabled;
+                return true;
+            }
+            try
+            {
+                object policy = CreateFwPolicy();
+                RestoreSystemOutboundIfNeeded(policy);
+                RemoveAllOurRules(policy);
+                DeleteStateFile();
+                CurrentState = KillSwitchState.Disabled;
+                AppCore.Log("KS Disarm: rules removed and firewall restored");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                LastError = ex.Message;
+                AppCore.Log("KS Disarm error: " + ex.Message);
+                return false;
+            }
+        }
+    }
+
     public class UpdateInfo
     {
         public bool Available { get; set; }
@@ -1262,10 +1990,16 @@ namespace AntigravityProxyApp
 
         public static void ShutdownAll()
         {
+            ShutdownAll(false);
+        }
+
+        public static void ShutdownAll(bool keepStrictKillSwitch)
+        {
             if (_shutdownDone) return;
             _shutdownDone = true;
             try
             {
+                bool wasTunActive = TunEnabled || TestTunActive();
                 TunEnabled = false;
                 // 1. Останавливаем PAC-сервер и убираем AutoConfigURL из реестра
                 PacServer.StopAndCleanup();
@@ -1299,7 +2033,19 @@ namespace AntigravityProxyApp
                     if (attempt == 0 && Process.GetProcessesByName("xray").Length > 0)
                         System.Threading.Thread.Sleep(250);
                 }
-                Log("ShutdownAll: cleanup complete");
+
+                // 5. Kill Switch: в строгом режиме оставляем блокировку, иначе чисто снимаем
+                var s = LoadSettings();
+                if (keepStrictKillSwitch && s != null && s.killSwitch != null && s.killSwitch.enabled && s.killSwitch.strictKeepOnExit)
+                {
+                    KillSwitchManager.EnterStrictExitLock(s, wasTunActive);
+                }
+                else
+                {
+                    if (AppCore.IsRunAsAdmin()) KillSwitchManager.Disarm();
+                }
+
+                Log("ShutdownAll: cleanup complete (keepStrictKs=" + keepStrictKillSwitch + ")");
             }
             catch (Exception ex)
             {
@@ -1751,6 +2497,11 @@ namespace AntigravityProxyApp
             }
             if (!s.showPatchCard.HasValue) s.showPatchCard = true;
             if (!s.authBrowserProxy.HasValue) s.authBrowserProxy = true;
+            if (s.killSwitch == null) s.killSwitch = new KillSwitchSettings();
+            s.killSwitch.mode = s.killSwitch.NormalizedMode();
+            if (s.killSwitch.checkIntervalSec < 5) s.killSwitch.checkIntervalSec = 5;
+            if (s.killSwitch.checkIntervalSec > 60) s.killSwitch.checkIntervalSec = 60;
+            if (s.killSwitch.extraApps == null) s.killSwitch.extraApps = new List<string>();
 
             if (s.activeProxyIndex < 0 || s.activeProxyIndex >= s.proxies.Count)
             {
@@ -2659,6 +3410,91 @@ namespace AntigravityProxyApp
             {
                 string msg = ex.InnerException != null ? ex.InnerException.Message : ex.Message;
                 return new DirectInfoResult { Ok = false, Error = msg };
+            }
+        }
+
+        public static bool TestProxyAlive(string host, string port, string user, string pass, string protocol = "http", int timeoutMs = 4500)
+        {
+            if (string.IsNullOrEmpty(host)) return false;
+            int pt = 8000;
+            if (!int.TryParse(port, out pt) || pt <= 0 || pt > 65535) pt = 8000;
+            string proto = (!string.IsNullOrEmpty(protocol) && protocol.Trim().ToLowerInvariant().StartsWith("socks")) ? "socks" : "http";
+
+            try
+            {
+                using (var client = new TcpClient())
+                {
+                    var ar = client.BeginConnect(host.Trim(), pt, null, null);
+                    if (!ar.AsyncWaitHandle.WaitOne(timeoutMs)) return false;
+                    client.EndConnect(ar);
+                    client.SendTimeout = timeoutMs;
+                    client.ReceiveTimeout = timeoutMs;
+
+                    using (var ns = client.GetStream())
+                    {
+                        if (proto == "socks")
+                        {
+                            bool hasAuth = !string.IsNullOrEmpty(user);
+                            byte[] greet = hasAuth ? new byte[] { 0x05, 0x02, 0x00, 0x02 } : new byte[] { 0x05, 0x01, 0x00 };
+                            ns.Write(greet, 0, greet.Length);
+
+                            byte[] resp = new byte[2];
+                            int r1 = ns.Read(resp, 0, 2);
+                            if (r1 < 2 || resp[0] != 0x05 || resp[1] == 0xFF) return false;
+
+                            if (resp[1] == 0x02)
+                            {
+                                if (!hasAuth) return false;
+                                byte[] uBytes = Encoding.UTF8.GetBytes(user);
+                                byte[] pBytes = Encoding.UTF8.GetBytes(pass ?? "");
+                                if (uBytes.Length > 255 || pBytes.Length > 255) return false;
+                                byte[] auth = new byte[3 + uBytes.Length + pBytes.Length];
+                                auth[0] = 0x01;
+                                auth[1] = (byte)uBytes.Length;
+                                Buffer.BlockCopy(uBytes, 0, auth, 2, uBytes.Length);
+                                auth[2 + uBytes.Length] = (byte)pBytes.Length;
+                                Buffer.BlockCopy(pBytes, 0, auth, 3 + uBytes.Length, pBytes.Length);
+                                ns.Write(auth, 0, auth.Length);
+
+                                byte[] authResp = new byte[2];
+                                if (ns.Read(authResp, 0, 2) < 2 || authResp[1] != 0x00) return false;
+                            }
+
+                            // SOCKS5 CONNECT 1.1.1.1:443 to confirm upstream actually routes traffic
+                            byte[] req = new byte[] { 0x05, 0x01, 0x00, 0x01, 1, 1, 1, 1, 0x01, 0xBB };
+                            ns.Write(req, 0, req.Length);
+                            byte[] cResp = new byte[10];
+                            int r2 = ns.Read(cResp, 0, cResp.Length);
+                            return r2 >= 4 && cResp[0] == 0x05 && cResp[1] == 0x00;
+                        }
+                        else
+                        {
+                            var sb = new StringBuilder();
+                            sb.Append("CONNECT 1.1.1.1:443 HTTP/1.1\r\n");
+                            sb.Append("Host: 1.1.1.1:443\r\n");
+                            if (!string.IsNullOrEmpty(user))
+                            {
+                                string creds = Convert.ToBase64String(Encoding.UTF8.GetBytes(user + ":" + (pass ?? "")));
+                                sb.Append("Proxy-Authorization: Basic ").Append(creds).Append("\r\n");
+                            }
+                            sb.Append("\r\n");
+                            byte[] reqBytes = Encoding.ASCII.GetBytes(sb.ToString());
+                            ns.Write(reqBytes, 0, reqBytes.Length);
+
+                            byte[] buf = new byte[512];
+                            int read = ns.Read(buf, 0, buf.Length);
+                            if (read <= 0) return false;
+                            string header = Encoding.ASCII.GetString(buf, 0, read);
+                            int lineEnd = header.IndexOf('\n');
+                            string statusLine = lineEnd > 0 ? header.Substring(0, lineEnd) : header;
+                            return statusLine.Contains(" 200");
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                return false;
             }
         }
 
@@ -3732,6 +4568,21 @@ namespace AntigravityProxyApp
             }
             sb.AppendLine();
 
+            sb.AppendLine("--- Kill Switch (Fail-Closed) ---");
+            try
+            {
+                var ks = (settings != null && settings.killSwitch != null) ? settings.killSwitch : new KillSwitchSettings();
+                sb.AppendLine(string.Format("Enabled: {0} | Mode: {1} | State: {2}", ks.enabled, ks.NormalizedMode(), KillSwitchManager.CurrentState));
+                sb.AppendLine(string.Format("Admin: {0} | AllowLAN: {1} | AutoFailover: {2} | StrictExit: {3} | Interval: {4}s",
+                    IsRunAsAdmin(), ks.allowLan, ks.autoFailover, ks.strictKeepOnExit, ks.checkIntervalSec));
+                sb.AppendLine(string.Format("Active Rules: {0} | Protected Apps: {1} | Lingering Lock: {2}",
+                    KillSwitchManager.CountActiveRules(), KillSwitchManager.ResolveProtectedApps(settings).Count, KillSwitchManager.HasLingeringLock()));
+                if (!string.IsNullOrEmpty(KillSwitchManager.LastError))
+                    sb.AppendLine("LastError: " + KillSwitchManager.LastError);
+            }
+            catch (Exception ex) { sb.AppendLine("Kill Switch check error: " + ex.Message); }
+            sb.AppendLine();
+
             // 6. Recent log lines
             sb.AppendLine("--- Recent Log (" + LogFile + ") ---");
             try
@@ -4733,13 +5584,24 @@ namespace AntigravityProxyApp
         private int _setCurrentIdx = 0;
         private int _setSubTab = 0;
         private bool _updatingSetCb = false;
-        private UiCard cardSetMenu, cardSetProfile, cardSetAppearance, cardSetOpts, cardSetData, cardSetAbout;
-        private Panel pnlSetProxies, pnlSetGeneral, pnlSetData, pnlSetSystem;
-        private UiButton btnSetNavProxies, btnSetNavGeneral, btnSetNavData, btnSetNavAbout;
+        private UiCard cardSetMenu, cardSetProfile, cardSetKsMain, cardSetKsApps, cardSetAppearance, cardSetOpts, cardSetData, cardSetAbout;
+        private Panel pnlSetProxies, pnlSetKillSwitch, pnlSetGeneral, pnlSetData, pnlSetSystem;
+        private UiButton btnSetNavProxies, btnSetNavKillSwitch, btnSetNavGeneral, btnSetNavData, btnSetNavAbout;
         private UiComboBox cbSetList, cbSetProto;
         private UiButton btnSetAdd, btnSetDel, btnSetImportUri, btnSetActive, btnSetTest, btnSetSave, btnSetCancel, btnSetDebug;
         private UiInput inSetName, inSetH, inSetPt, inSetU, inSetPw;
         private TextBox tbSetName, tbSetH, tbSetPt, tbSetU, tbSetPw;
+
+        // Embedded Settings — Kill Switch (Sub-tab 1)
+        private CheckBox chkKsEnabled, chkKsAllowLan, chkKsAutoFailover, chkKsStrictExit, chkKsBuiltIn, chkKsSavedApps;
+        private UiComboBox cbKsMode, cbKsInterval;
+        private UiStatusDot dotKsState;
+        private Label lblKsState, lblKsMode, lblKsInterval, lblKsAppsTitle;
+        private UiButton btnKsUnlock, btnKsAddApp, btnKsDelApp;
+        private UiListBox lbKsExtraApps;
+        private List<string> _ksExtraApps = new List<string>();
+        private List<bool> _ksListIsExtra = new List<bool>();
+        private List<string> _ksListExtraPath = new List<string>();
 
         // Embedded Settings — behavior, data & system fields
         private CheckBox chkSetAutoUpdate, chkSetAuthPac, chkSetAutostart;
@@ -4784,7 +5646,7 @@ namespace AntigravityProxyApp
         private List<UiButton> _homeActionButtons = new List<UiButton>();
         private UiStatusDot dotPatch;
         private Label lblPatch, lblApp;
-        private UiButton btnPatch, btnSysProxy, btnVpnMode;
+        private UiButton btnPatch, btnSysProxy, btnVpnMode, btnKillSwitch;
 
         // Embedded Customize Home (Tab 5)
         private Panel pnlCustomize;
@@ -4800,12 +5662,12 @@ namespace AntigravityProxyApp
 
         // Tab 2: Services Monitor
         private UiCard cardSrvList, cardSrvProcs;
-        private UiStatusDot dotSrvHttp, dotSrvSocks, dotSrvSys, dotSrvPac, dotSrvPatch, dotSrvTun, dotSrvProcs;
+        private UiStatusDot dotSrvHttp, dotSrvSocks, dotSrvSys, dotSrvPac, dotSrvPatch, dotSrvTun, dotSrvKs, dotSrvProcs;
         private Label lblSrvHttp, lblSrvHttpVal, lblSrvSocks, lblSrvSocksVal;
         private Label lblSrvSys, lblSrvSysVal, lblSrvPac, lblSrvPacVal;
-        private Label lblSrvPatch, lblSrvPatchVal, lblSrvTun, lblSrvTunVal;
+        private Label lblSrvPatch, lblSrvPatchVal, lblSrvTun, lblSrvTunVal, lblSrvKs, lblSrvKsVal;
         private Label lblSrvProcsTitle, lblSrvProcsVal, lblSrvConflict, lblVersion;
-        private UiButton btnSrvRestartXray, btnSrvToggleSys, btnSrvTogglePac, btnSrvPatch, btnSrvToggleTun, btnSrvRefresh, btnCheckUpdate, btnClearEnv;
+        private UiButton btnSrvRestartXray, btnSrvToggleSys, btnSrvTogglePac, btnSrvPatch, btnSrvToggleTun, btnSrvToggleKs, btnSrvRefresh, btnCheckUpdate, btnClearEnv;
         private bool _conflictIsAgDns = false;
 
         private NotifyIcon notifyIcon;
@@ -4814,13 +5676,22 @@ namespace AntigravityProxyApp
         private IntPtr _currentTrayHIcon = IntPtr.Zero;
         private TrayStatus _lastTrayStatus = TrayStatus.Unknown;
         private System.Windows.Forms.Timer _trayTimer;
+        private System.Windows.Forms.Timer _ksTimer;
+        private volatile bool _ksChecking = false;
+        private int _ksFailCount = 0;
+        private bool _ksSettingLoad = false;
 
         private bool _startMinimized = false;
+        private bool _applyKsOnStart = false;
+        private bool _unlockKsOnStart = false;
+        private bool _skipShutdownOnExit = false;
 
-        public MainForm(bool enableTunOnStart = false, bool startMinimized = false)
+        public MainForm(bool enableTunOnStart = false, bool startMinimized = false, bool applyKsOnStart = false, bool unlockKsOnStart = false)
         {
             if (enableTunOnStart) AppCore.TunEnabled = true;
             _startMinimized = startMinimized;
+            _applyKsOnStart = applyKsOnStart;
+            _unlockKsOnStart = unlockKsOnStart;
             Text = "ZeroG";
             ClientSize = new Size(736, 540);
             StartPosition = FormStartPosition.CenterScreen;
@@ -4864,14 +5735,38 @@ namespace AntigravityProxyApp
                 {
                     Activate();
                 }
+
+                if (_unlockKsOnStart)
+                {
+                    await Task.Run(() => KillSwitchManager.Disarm());
+                    if (_settings.killSwitch == null) _settings.killSwitch = new KillSwitchSettings();
+                    _settings.killSwitch.enabled = false;
+                    AppCore.SaveSettings(_settings);
+                }
+
                 UpdatePatch();
                 await Task.Run(() =>
                 {
                     if (!AppCore.TestSystemProxy()) AppCore.ClearGlobalProxyEnvVars(true);
                     EnsureActiveProxySynced();
                     PacServer.SyncState(_settings.authBrowserProxy != false);
+
+                    if (!_unlockKsOnStart && (_applyKsOnStart || (_settings.killSwitch != null && _settings.killSwitch.enabled)))
+                    {
+                        if (_settings.killSwitch != null && !_settings.killSwitch.enabled && _applyKsOnStart)
+                        {
+                            _settings.killSwitch.enabled = true;
+                            AppCore.SaveSettings(_settings);
+                        }
+                        if (AppCore.IsRunAsAdmin())
+                        {
+                            KillSwitchManager.Apply(_settings, GetActiveProxy(), AppCore.TunEnabled && AppCore.TestTunActive(), false);
+                        }
+                    }
                 });
+                InitKillSwitchTimer();
                 UpdateVpnModeButton();
+                UpdateKillSwitchUI();
                 UpdateStatusAsync();
                 if (_settings.autoCheckUpdates != false)
                 {
@@ -4892,7 +5787,11 @@ namespace AntigravityProxyApp
             FormClosing += (s, e) =>
             {
                 if (_trayTimer != null) _trayTimer.Stop();
-                AppCore.ShutdownAll();
+                if (_ksTimer != null) _ksTimer.Stop();
+                if (!_skipShutdownOnExit)
+                {
+                    AppCore.ShutdownAll(true);
+                }
                 if (!_isExiting)
                 {
                     notifyIcon.Visible = false;
@@ -5066,14 +5965,16 @@ namespace AntigravityProxyApp
             cardLaunch.Controls.Add(lblLaunchTitle);
             cardLaunch.Controls.Add(btnCustomizeHome);
 
-            // Card 3: System & VPN
+            // Card 3: System, VPN & Kill Switch
             cardSys = new UiCard { Location = new Point(18, 336), Size = new Size(504, 62), Radius = 10 };
             pnlHome.Controls.Add(cardSys);
 
-            btnSysProxy = new UiButton { Text = "Системный прокси: выкл", Location = new Point(16, 14), Size = new Size(242, 34), Radius = 7 };
-            btnVpnMode = new UiButton { Text = "VPN на всё: выкл", Location = new Point(266, 14), Size = new Size(222, 34), Radius = 7 };
+            btnSysProxy = new UiButton { Text = "Сис. прокси: выкл", Location = new Point(16, 14), Size = new Size(166, 34), Radius = 7 };
+            btnVpnMode = new UiButton { Text = "VPN TUN: выкл", Location = new Point(188, 14), Size = new Size(150, 34), Radius = 7 };
+            btnKillSwitch = new UiButton { Text = "Kill Switch: выкл", Location = new Point(344, 14), Size = new Size(144, 34), Radius = 7 };
             cardSys.Controls.Add(btnSysProxy);
             cardSys.Controls.Add(btnVpnMode);
+            cardSys.Controls.Add(btnKillSwitch);
 
             RebuildHomeLaunchers();
         }
@@ -5193,9 +6094,9 @@ namespace AntigravityProxyApp
             cardSrvList = new UiCard
             {
                 Location = new Point(18, 4),
-                Size = new Size(504, 274),
+                Size = new Size(504, 318),
                 Radius = 10,
-                DividersY = new[] { 50, 94, 138, 182, 226 }
+                DividersY = new[] { 50, 94, 138, 182, 226, 270 }
             };
             pnlServices.Controls.Add(cardSrvList);
 
@@ -5204,6 +6105,7 @@ namespace AntigravityProxyApp
             btnSrvTogglePac = new UiButton { Text = "Включить" };
             btnSrvPatch = new UiButton { Text = "Патч" };
             btnSrvToggleTun = new UiButton { Text = "Включить" };
+            btnSrvToggleKs = new UiButton { Text = "Включить" };
 
             AddServiceRow(cardSrvList, 10, "Локальный Xray (HTTP :10809)", out dotSrvHttp, out lblSrvHttp, out lblSrvHttpVal, btnSrvRestartXray);
             AddServiceRow(cardSrvList, 54, "Локальный Xray (SOCKS5 :10808)", out dotSrvSocks, out lblSrvSocks, out lblSrvSocksVal);
@@ -5211,8 +6113,9 @@ namespace AntigravityProxyApp
             AddServiceRow(cardSrvList, 142, "Браузер для входа (Google / ChatGPT)", out dotSrvPac, out lblSrvPac, out lblSrvPacVal, btnSrvTogglePac);
             AddServiceRow(cardSrvList, 186, "Патч Antigravity", out dotSrvPatch, out lblSrvPatch, out lblSrvPatchVal, btnSrvPatch);
             AddServiceRow(cardSrvList, 230, "VPN на всё (TUN)", out dotSrvTun, out lblSrvTun, out lblSrvTunVal, btnSrvToggleTun);
+            AddServiceRow(cardSrvList, 274, "Kill Switch (Fail-Closed)", out dotSrvKs, out lblSrvKs, out lblSrvKsVal, btnSrvToggleKs);
 
-            cardSrvProcs = new UiCard { Location = new Point(18, 286), Size = new Size(504, 90), Radius = 10 };
+            cardSrvProcs = new UiCard { Location = new Point(18, 330), Size = new Size(504, 90), Radius = 10 };
             pnlServices.Controls.Add(cardSrvProcs);
 
             dotSrvProcs = new UiStatusDot { Location = new Point(16, 16), Size = new Size(14, 14) };
@@ -5251,36 +6154,41 @@ namespace AntigravityProxyApp
             cardSrvProcs.Controls.Add(lblSrvConflict);
             cardSrvProcs.Controls.Add(btnClearEnv);
 
-            btnSrvRefresh = new UiButton { Text = "Обновить статусы", Location = new Point(18, 388), Size = new Size(164, 34), Radius = 7 };
+            btnSrvRefresh = new UiButton { Text = "Обновить статусы", Location = new Point(18, 428), Size = new Size(164, 34), Radius = 7 };
             pnlServices.Controls.Add(btnSrvRefresh);
         }
 
         private void BuildSettingsTab()
         {
-            // Sub-navigation segmented menu
+            // Sub-navigation segmented menu (5 tabs)
             cardSetMenu = new UiCard { Location = new Point(18, 4), Size = new Size(504, 38), Radius = 9 };
             pnlSettings.Controls.Add(cardSetMenu);
 
-            btnSetNavProxies = new UiButton { Text = "Прокси", Location = new Point(4, 4), Size = new Size(121, 30), Radius = 7, Font = UiFonts.Semibold9 };
-            btnSetNavGeneral = new UiButton { Text = "Общие", Location = new Point(129, 4), Size = new Size(121, 30), Radius = 7, Font = UiFonts.Semibold9 };
-            btnSetNavData = new UiButton { Text = "Данные", Location = new Point(254, 4), Size = new Size(121, 30), Radius = 7, Font = UiFonts.Semibold9 };
-            btnSetNavAbout = new UiButton { Text = "Система", Location = new Point(379, 4), Size = new Size(121, 30), Radius = 7, Font = UiFonts.Semibold9 };
+            btnSetNavProxies = new UiButton { Text = "Прокси", Location = new Point(4, 4), Size = new Size(96, 30), Radius = 7, Font = UiFonts.Semibold9 };
+            btnSetNavKillSwitch = new UiButton { Text = "Защита", Location = new Point(104, 4), Size = new Size(96, 30), Radius = 7, Font = UiFonts.Semibold9 };
+            btnSetNavGeneral = new UiButton { Text = "Общие", Location = new Point(204, 4), Size = new Size(96, 30), Radius = 7, Font = UiFonts.Semibold9 };
+            btnSetNavData = new UiButton { Text = "Данные", Location = new Point(304, 4), Size = new Size(96, 30), Radius = 7, Font = UiFonts.Semibold9 };
+            btnSetNavAbout = new UiButton { Text = "Система", Location = new Point(404, 4), Size = new Size(96, 30), Radius = 7, Font = UiFonts.Semibold9 };
             cardSetMenu.Controls.Add(btnSetNavProxies);
+            cardSetMenu.Controls.Add(btnSetNavKillSwitch);
             cardSetMenu.Controls.Add(btnSetNavGeneral);
             cardSetMenu.Controls.Add(btnSetNavData);
             cardSetMenu.Controls.Add(btnSetNavAbout);
 
             btnSetNavProxies.Click += (s, e) => SwitchSettingsSubTab(0);
-            btnSetNavGeneral.Click += (s, e) => SwitchSettingsSubTab(1);
-            btnSetNavData.Click += (s, e) => SwitchSettingsSubTab(2);
-            btnSetNavAbout.Click += (s, e) => SwitchSettingsSubTab(3);
+            btnSetNavKillSwitch.Click += (s, e) => SwitchSettingsSubTab(1);
+            btnSetNavGeneral.Click += (s, e) => SwitchSettingsSubTab(2);
+            btnSetNavData.Click += (s, e) => SwitchSettingsSubTab(3);
+            btnSetNavAbout.Click += (s, e) => SwitchSettingsSubTab(4);
 
             // Sub-panels
             pnlSetProxies = new Panel { Location = new Point(0, 52), Size = new Size(540, 370), Visible = true };
+            pnlSetKillSwitch = new Panel { Location = new Point(0, 52), Size = new Size(540, 370), Visible = false };
             pnlSetGeneral = new Panel { Location = new Point(0, 52), Size = new Size(540, 370), Visible = false };
             pnlSetData = new Panel { Location = new Point(0, 52), Size = new Size(540, 370), Visible = false };
             pnlSetSystem = new Panel { Location = new Point(0, 52), Size = new Size(540, 370), Visible = false };
             pnlSettings.Controls.Add(pnlSetProxies);
+            pnlSettings.Controls.Add(pnlSetKillSwitch);
             pnlSettings.Controls.Add(pnlSetGeneral);
             pnlSettings.Controls.Add(pnlSetData);
             pnlSettings.Controls.Add(pnlSetSystem);
@@ -5366,7 +6274,130 @@ namespace AntigravityProxyApp
             };
             cardSetProfile.Controls.Add(lblSetNote);
 
-            // === 1. ОБЩИЕ ===
+            // === 1. ЗАЩИТА (KILL SWITCH) ===
+            cardSetKsMain = new UiCard
+            {
+                Location = new Point(18, 4),
+                Size = new Size(504, 174),
+                Radius = 10,
+                DividersY = new[] { 56 }
+            };
+            pnlSetKillSwitch.Controls.Add(cardSetKsMain);
+
+            chkKsEnabled = new CheckBox
+            {
+                Text = "Включить Fail-Closed Kill Switch",
+                Location = new Point(16, 10),
+                Size = new Size(320, 22),
+                Font = UiFonts.Semibold925
+            };
+            dotKsState = new UiStatusDot { Location = new Point(18, 37), Size = new Size(10, 10) };
+            lblKsState = new Label
+            {
+                Text = "Отключён",
+                Location = new Point(34, 33),
+                Size = new Size(310, 18),
+                Font = new Font("Segoe UI", 8.25f)
+            };
+            btnKsUnlock = new UiButton
+            {
+                Text = "Разблокировать",
+                Location = new Point(354, 13),
+                Size = new Size(134, 30),
+                Radius = 7
+            };
+
+            lblKsMode = new Label { Text = "Режим блокировки", Location = new Point(16, 63), Size = new Size(200, 16), Font = new Font("Segoe UI", 8.25f) };
+            cbKsMode = new UiComboBox { Location = new Point(16, 81), Size = new Size(330, 28), Font = new Font("Segoe UI", 9f) };
+            cbKsMode.Items.Add("Выбранные приложения");
+            cbKsMode.Items.Add("Вся система (только при TUN)");
+            cbKsMode.Items.Add("Вся система (всегда, строго)");
+
+            lblKsInterval = new Label { Text = "Проверка (сек)", Location = new Point(358, 63), Size = new Size(130, 16), Font = new Font("Segoe UI", 8.25f) };
+            cbKsInterval = new UiComboBox { Location = new Point(358, 81), Size = new Size(130, 28), Font = new Font("Segoe UI", 9f) };
+            cbKsInterval.Items.Add("5");
+            cbKsInterval.Items.Add("10");
+            cbKsInterval.Items.Add("15");
+            cbKsInterval.Items.Add("30");
+            cbKsInterval.Items.Add("60");
+
+            chkKsAllowLan = new CheckBox
+            {
+                Text = "Разрешить локальную сеть (LAN)",
+                Location = new Point(16, 118),
+                Size = new Size(236, 20),
+                Font = UiFonts.Regular85
+            };
+            chkKsAutoFailover = new CheckBox
+            {
+                Text = "Автопереключение профиля",
+                Location = new Point(256, 118),
+                Size = new Size(232, 20),
+                Font = UiFonts.Regular85
+            };
+            chkKsStrictExit = new CheckBox
+            {
+                Text = "Строгий режим (держать блокировку после закрытия ZeroG)",
+                Location = new Point(16, 144),
+                Size = new Size(472, 20),
+                Font = UiFonts.Regular85
+            };
+
+            cardSetKsMain.Controls.Add(chkKsEnabled);
+            cardSetKsMain.Controls.Add(dotKsState);
+            cardSetKsMain.Controls.Add(lblKsState);
+            cardSetKsMain.Controls.Add(btnKsUnlock);
+            cardSetKsMain.Controls.Add(lblKsMode);
+            cardSetKsMain.Controls.Add(cbKsMode);
+            cardSetKsMain.Controls.Add(lblKsInterval);
+            cardSetKsMain.Controls.Add(cbKsInterval);
+            cardSetKsMain.Controls.Add(chkKsAllowLan);
+            cardSetKsMain.Controls.Add(chkKsAutoFailover);
+            cardSetKsMain.Controls.Add(chkKsStrictExit);
+
+            cardSetKsApps = new UiCard { Location = new Point(18, 188), Size = new Size(504, 178), Radius = 10 };
+            pnlSetKillSwitch.Controls.Add(cardSetKsApps);
+
+            lblKsAppsTitle = new Label
+            {
+                Text = "Защищаемые приложения (режим приложений)",
+                Location = new Point(16, 10),
+                Size = new Size(304, 18),
+                Font = UiFonts.Semibold925
+            };
+            btnKsAddApp = new UiButton { Text = "+ Файл", Location = new Point(326, 7), Size = new Size(78, 24), Radius = 7, Font = new Font("Segoe UI", 8f) };
+            btnKsDelApp = new UiButton { Text = "Удалить", Location = new Point(410, 7), Size = new Size(78, 24), Radius = 7, Font = new Font("Segoe UI", 8f) };
+
+            chkKsBuiltIn = new CheckBox
+            {
+                Text = "Antigravity, Codex, OpenCode",
+                Location = new Point(16, 35),
+                Size = new Size(236, 20),
+                Font = UiFonts.Regular85
+            };
+            chkKsSavedApps = new CheckBox
+            {
+                Text = "Все сохранённые приложения",
+                Location = new Point(256, 35),
+                Size = new Size(232, 20),
+                Font = UiFonts.Regular85
+            };
+
+            lbKsExtraApps = new UiListBox
+            {
+                Location = new Point(16, 62),
+                Size = new Size(472, 104),
+                ItemHeight = 36
+            };
+
+            cardSetKsApps.Controls.Add(lblKsAppsTitle);
+            cardSetKsApps.Controls.Add(btnKsAddApp);
+            cardSetKsApps.Controls.Add(btnKsDelApp);
+            cardSetKsApps.Controls.Add(chkKsBuiltIn);
+            cardSetKsApps.Controls.Add(chkKsSavedApps);
+            cardSetKsApps.Controls.Add(lbKsExtraApps);
+
+            // === 2. ОБЩИЕ ===
             cardSetAppearance = new UiCard { Location = new Point(18, 4), Size = new Size(504, 68), Radius = 10 };
             pnlSetGeneral.Controls.Add(cardSetAppearance);
 
@@ -5551,16 +6582,17 @@ namespace AntigravityProxyApp
         {
             _setSubTab = subTab;
             pnlSetProxies.Visible = (subTab == 0);
-            pnlSetGeneral.Visible = (subTab == 1);
-            pnlSetData.Visible = (subTab == 2);
-            pnlSetSystem.Visible = (subTab == 3);
-            if (btnSetSave != null) btnSetSave.Visible = (subTab == 0 || subTab == 1);
+            pnlSetKillSwitch.Visible = (subTab == 1);
+            pnlSetGeneral.Visible = (subTab == 2);
+            pnlSetData.Visible = (subTab == 3);
+            pnlSetSystem.Visible = (subTab == 4);
+            if (btnSetSave != null) btnSetSave.Visible = (subTab == 0 || subTab == 1 || subTab == 2);
             StyleSettingsSubTabs();
         }
 
         private void StyleSettingsSubTabs()
         {
-            UiButton[] nav = { btnSetNavProxies, btnSetNavGeneral, btnSetNavData, btnSetNavAbout };
+            UiButton[] nav = { btnSetNavProxies, btnSetNavKillSwitch, btnSetNavGeneral, btnSetNavData, btnSetNavAbout };
             for (int i = 0; i < nav.Length; i++)
             {
                 if (nav[i] == null) continue;
@@ -6120,6 +7152,7 @@ namespace AntigravityProxyApp
                 {
                     lblSetNote.Text = "Укажите адрес сервера хотя бы для одного профиля.";
                     lblSetNote.ForeColor = _p.err;
+                    SwitchSettingsSubTab(0);
                     return;
                 }
 
@@ -6127,7 +7160,22 @@ namespace AntigravityProxyApp
                 _settings.activeProxyIndex = _setActiveIdx;
                 _settings.autoCheckUpdates = chkSetAutoUpdate.Checked;
                 _settings.authBrowserProxy = chkSetAuthPac.Checked;
+                SaveKillSwitchFieldsIntoSettings();
                 AppCore.SaveSettings(_settings);
+
+                if (_settings.killSwitch != null && _settings.killSwitch.enabled && !AppCore.IsRunAsAdmin())
+                {
+                    var dr = MessageBox.Show(
+                        "Для управления правилами Windows Firewall (Kill Switch) требуются права администратора.\r\n\r\nПерезапустить ZeroG от имени администратора и применить защиту?",
+                        "ZeroG Kill Switch",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Question);
+                    if (dr == DialogResult.Yes)
+                    {
+                        ElevateAndRestart("--apply-ks");
+                        return;
+                    }
+                }
 
                 _settings = AppCore.LoadSettings();
                 RefreshProxyComboBox();
@@ -6143,11 +7191,67 @@ namespace AntigravityProxyApp
                     {
                         EnsureActiveProxySynced();
                         PacServer.SyncState(_settings.authBrowserProxy != false);
+                        if (_settings.killSwitch != null && _settings.killSwitch.enabled)
+                        {
+                            if (AppCore.IsRunAsAdmin())
+                                KillSwitchManager.Apply(_settings, GetActiveProxy(), AppCore.TunEnabled && AppCore.TestTunActive(), false);
+                        }
+                        else if (AppCore.IsRunAsAdmin())
+                        {
+                            KillSwitchManager.Disarm();
+                        }
                     });
                     UpdateStatusAsync();
                 }
+                InitKillSwitchTimer();
+                UpdateKillSwitchUI();
                 UpdatePatch();
                 if (_activeTab == 2) RefreshServicesAsync();
+            };
+
+            btnKsUnlock.Click += async (s, e) => await UnlockKillSwitchAction();
+            btnKillSwitch.Click += async (s, e) => await ToggleKillSwitchAction();
+            btnSrvToggleKs.Click += async (s, e) => await ToggleKillSwitchAction();
+
+            chkKsBuiltIn.CheckedChanged += (s, e) =>
+            {
+                if (!_ksSettingLoad) RefreshKillSwitchAppsList();
+            };
+            chkKsSavedApps.CheckedChanged += (s, e) =>
+            {
+                if (!_ksSettingLoad) RefreshKillSwitchAppsList();
+            };
+            lbKsExtraApps.SelectedIndexChanged += (s, e) =>
+            {
+                int idx = lbKsExtraApps.SelectedIndex;
+                btnKsDelApp.Enabled = (idx >= 0 && idx < _ksListIsExtra.Count && _ksListIsExtra[idx]);
+            };
+            btnKsAddApp.Click += (s, e) =>
+            {
+                using (var ofd = new OpenFileDialog())
+                {
+                    ofd.Title = "Добавить .exe для защиты Kill Switch";
+                    ofd.Filter = "Приложения (*.exe)|*.exe";
+                    if (ofd.ShowDialog(this) == DialogResult.OK)
+                    {
+                        string path = ofd.FileName;
+                        bool exists = false;
+                        foreach (var p in _ksExtraApps)
+                        {
+                            if (string.Equals(p, path, StringComparison.OrdinalIgnoreCase)) { exists = true; break; }
+                        }
+                        if (!exists) _ksExtraApps.Add(path);
+                        RefreshKillSwitchAppsList();
+                    }
+                }
+            };
+            btnKsDelApp.Click += (s, e) =>
+            {
+                int idx = lbKsExtraApps.SelectedIndex;
+                if (idx < 0 || idx >= _ksListIsExtra.Count || !_ksListIsExtra[idx]) return;
+                string rem = _ksListExtraPath[idx];
+                _ksExtraApps.RemoveAll(x => string.Equals(x, rem, StringComparison.OrdinalIgnoreCase));
+                RefreshKillSwitchAppsList();
             };
 
             btnSetCancel.Click += (s, e) => SwitchTab(_returnTab);
@@ -6589,27 +7693,7 @@ namespace AntigravityProxyApp
                 {
                     if (!AppCore.IsRunAsAdmin())
                     {
-                        try
-                        {
-                            var psi = new ProcessStartInfo
-                            {
-                                FileName = Application.ExecutablePath,
-                                Arguments = "--enable-tun",
-                                UseShellExecute = true,
-                                Verb = "runas"
-                            };
-                            Process.Start(psi);
-                            PacServer.StopAndCleanup();
-                            if (_trayTimer != null) _trayTimer.Stop();
-                            _isExiting = true;
-                            notifyIcon.Visible = false;
-                            notifyIcon.Dispose();
-                            Application.Exit();
-                        }
-                        catch (Exception ex)
-                        {
-                            AppCore.Log("Elevate for TUN: " + ex.Message);
-                        }
+                        ElevateAndRestart("--enable-tun");
                         return;
                     }
 
@@ -6622,7 +7706,12 @@ namespace AntigravityProxyApp
                     bool ok = await Task.Run(() =>
                     {
                         AppCore.WriteXrayConfig(act.host, act.port, act.user, act.pass, act.NormalizedProtocol());
-                        return AppCore.RestartXray();
+                        bool started = AppCore.RestartXray();
+                        if (started && _settings.killSwitch != null && _settings.killSwitch.enabled)
+                        {
+                            KillSwitchManager.Apply(_settings, act, AppCore.TestTunActive(), false);
+                        }
+                        return started;
                     });
 
                     if (!ok)
@@ -6632,6 +7721,10 @@ namespace AntigravityProxyApp
                         {
                             AppCore.WriteXrayConfig(act.host, act.port, act.user, act.pass, act.NormalizedProtocol());
                             AppCore.RestartXray();
+                            if (_settings.killSwitch != null && _settings.killSwitch.enabled)
+                            {
+                                KillSwitchManager.Apply(_settings, act, false, false);
+                            }
                         });
                         MessageBox.Show("Не удалось включить VPN-режим (TUN):\n" + AppCore.LastXrayError,
                             "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -6651,6 +7744,10 @@ namespace AntigravityProxyApp
                     {
                         AppCore.WriteXrayConfig(act.host, act.port, act.user, act.pass, act.NormalizedProtocol());
                         AppCore.RestartXray();
+                        if (_settings.killSwitch != null && _settings.killSwitch.enabled && AppCore.IsRunAsAdmin())
+                        {
+                            KillSwitchManager.Apply(_settings, act, false, false);
+                        }
                     });
 
                     btnVpnMode.Enabled = true;
@@ -6658,6 +7755,7 @@ namespace AntigravityProxyApp
                 }
 
                 UpdateVpnModeButton();
+                UpdateKillSwitchUI();
                 UpdateStatusAsync();
                 if (_activeTab == 2) RefreshServicesAsync();
             };
@@ -7206,8 +8304,93 @@ namespace AntigravityProxyApp
             chkSetAuthPac.Checked = (_settings.authBrowserProxy != false);
             lblSetNote.Text = "Проверка выполняется напрямую и не затрагивает активный Xray.";
             lblSetNote.ForeColor = _p.muted;
+            LoadKillSwitchPanel();
             RefreshSettingsList(_setCurrentIdx);
             LoadSettingsFields(_setCurrentIdx);
+        }
+
+        private void LoadKillSwitchPanel()
+        {
+            _ksSettingLoad = true;
+            try
+            {
+                var ks = _settings.killSwitch ?? new KillSwitchSettings();
+                chkKsEnabled.Checked = ks.enabled;
+                string mode = ks.NormalizedMode();
+                cbKsMode.SelectedIndex = (mode == "system_tun") ? 1 : ((mode == "system_always") ? 2 : 0);
+                int sec = ks.checkIntervalSec;
+                string secStr = sec.ToString();
+                int idx = cbKsInterval.Items.IndexOf(secStr);
+                cbKsInterval.SelectedIndex = (idx >= 0) ? idx : 1;
+                chkKsAllowLan.Checked = ks.allowLan;
+                chkKsAutoFailover.Checked = ks.autoFailover;
+                chkKsStrictExit.Checked = ks.strictKeepOnExit;
+                chkKsBuiltIn.Checked = ks.protectBuiltInApps;
+                chkKsSavedApps.Checked = ks.protectSavedApps;
+                _ksExtraApps = ks.extraApps != null ? new List<string>(ks.extraApps) : new List<string>();
+                RefreshKillSwitchAppsList();
+                UpdateKillSwitchUI();
+            }
+            finally
+            {
+                _ksSettingLoad = false;
+            }
+        }
+
+        private void SaveKillSwitchFieldsIntoSettings()
+        {
+            if (_settings.killSwitch == null) _settings.killSwitch = new KillSwitchSettings();
+            var ks = _settings.killSwitch;
+            ks.enabled = chkKsEnabled.Checked;
+            ks.mode = (cbKsMode.SelectedIndex == 1) ? "system_tun" : ((cbKsMode.SelectedIndex == 2) ? "system_always" : "apps");
+            int sec = 10;
+            if (cbKsInterval.SelectedItem != null) int.TryParse(cbKsInterval.SelectedItem.ToString(), out sec);
+            ks.checkIntervalSec = (sec < 5) ? 5 : ((sec > 60) ? 60 : sec);
+            ks.allowLan = chkKsAllowLan.Checked;
+            ks.autoFailover = chkKsAutoFailover.Checked;
+            ks.strictKeepOnExit = chkKsStrictExit.Checked;
+            ks.protectBuiltInApps = chkKsBuiltIn.Checked;
+            ks.protectSavedApps = chkKsSavedApps.Checked;
+            ks.extraApps = new List<string>(_ksExtraApps);
+        }
+
+        private void RefreshKillSwitchAppsList()
+        {
+            if (lbKsExtraApps == null) return;
+            var tempSettings = new AppSettings
+            {
+                customApps = _settings.customApps,
+                killSwitch = new KillSwitchSettings
+                {
+                    protectBuiltInApps = chkKsBuiltIn.Checked,
+                    protectSavedApps = chkKsSavedApps.Checked,
+                    extraApps = new List<string>()
+                }
+            };
+            var autoApps = KillSwitchManager.ResolveProtectedApps(tempSettings);
+
+            lbKsExtraApps.Items.Clear();
+            _ksListIsExtra.Clear();
+            _ksListExtraPath.Clear();
+
+            foreach (var p in _ksExtraApps)
+            {
+                if (string.IsNullOrEmpty(p)) continue;
+                lbKsExtraApps.Items.Add(string.Format("[Добавлено] {0}\n{1}", Path.GetFileName(p), p));
+                _ksListIsExtra.Add(true);
+                _ksListExtraPath.Add(p);
+            }
+            foreach (var a in autoApps)
+            {
+                bool dup = false;
+                foreach (var ex in _ksExtraApps)
+                    if (string.Equals(ex, a, StringComparison.OrdinalIgnoreCase)) { dup = true; break; }
+                if (dup) continue;
+                lbKsExtraApps.Items.Add(string.Format("[Авто] {0}\n{1}", Path.GetFileName(a), a));
+                _ksListIsExtra.Add(false);
+                _ksListExtraPath.Add(a);
+            }
+            btnKsDelApp.Enabled = false;
         }
 
         private void SaveSettingsFields()
@@ -7380,6 +8563,7 @@ namespace AntigravityProxyApp
             pnlServices.BackColor = _p.bg;
             pnlSettings.BackColor = _p.bg;
             pnlSetProxies.BackColor = _p.bg;
+            pnlSetKillSwitch.BackColor = _p.bg;
             pnlSetGeneral.BackColor = _p.bg;
             pnlSetData.BackColor = _p.bg;
             pnlSetSystem.BackColor = _p.bg;
@@ -7389,7 +8573,7 @@ namespace AntigravityProxyApp
             tabBar.FillColor = _p.elevated;
             tabBar.BorderColor = _p.border;
 
-            UiCard[] cards = { cardNode, cardLaunch, cardSys, cardRunAny, cardSavedApps, cardSrvList, cardSrvProcs, cardSetMenu, cardSetProfile, cardSetAppearance, cardSetOpts, cardSetData, cardSetAbout, cardCustList, cardCustEdit };
+            UiCard[] cards = { cardNode, cardLaunch, cardSys, cardRunAny, cardSavedApps, cardSrvList, cardSrvProcs, cardSetMenu, cardSetProfile, cardSetKsMain, cardSetKsApps, cardSetAppearance, cardSetOpts, cardSetData, cardSetAbout, cardCustList, cardCustEdit };
             foreach (var c in cards)
             {
                 c.FillColor = _p.card;
@@ -7397,10 +8581,10 @@ namespace AntigravityProxyApp
                 c.BackColor = _p.card;
             }
 
-            Label[] inkLabels = { lblTitle, lblStatus, lblLaunchTitle, lblRunTitle, lblSavedTitle, lblSrvHttp, lblSrvSocks, lblSrvSys, lblSrvPac, lblSrvPatch, lblSrvTun, lblSrvProcsTitle, lblSetTitle, lblSetOptsTitle, lblSetThemeTitle, lblSetExpTitle, lblSetImpTitle, lblSetAppTitle, lblSetDbgTitle, lblDbgTitle, lblCustTitle };
+            Label[] inkLabels = { lblTitle, lblStatus, lblLaunchTitle, lblRunTitle, lblSavedTitle, lblSrvHttp, lblSrvSocks, lblSrvSys, lblSrvPac, lblSrvPatch, lblSrvTun, lblSrvKs, lblSrvProcsTitle, lblSetTitle, lblSetOptsTitle, lblSetThemeTitle, lblSetExpTitle, lblSetImpTitle, lblSetAppTitle, lblSetDbgTitle, lblKsAppsTitle, lblDbgTitle, lblCustTitle };
             foreach (var l in inkLabels) { l.ForeColor = _p.ink; l.BackColor = Color.Transparent; }
 
-            Label[] mutedLabels = { lblHeaderStatus, lblDetail, lblNodeMeta, lblPatch, lblApp, lblRunPath, lblRunArgs, lblRunFeedback, lblSrvHttpVal, lblSrvSocksVal, lblSrvSysVal, lblSrvPacVal, lblSrvPatchVal, lblSrvTunVal, lblSrvProcsVal, lblSrvConflict, lblVersion, lblSetNote, lblSetDataNote, lblSetName, lblSetProto, lblSetH, lblSetPt, lblSetU, lblSetPw, lblSetThemeDesc, lblSetPacDesc, lblSetAutostartDesc, lblSetAutoUpdateDesc, lblSetExpDesc, lblSetImpDesc, lblSetAppDesc, lblSetDbgDesc, lblCustName };
+            Label[] mutedLabels = { lblHeaderStatus, lblDetail, lblNodeMeta, lblPatch, lblApp, lblRunPath, lblRunArgs, lblRunFeedback, lblSrvHttpVal, lblSrvSocksVal, lblSrvSysVal, lblSrvPacVal, lblSrvPatchVal, lblSrvTunVal, lblSrvKsVal, lblSrvProcsVal, lblSrvConflict, lblVersion, lblSetNote, lblSetDataNote, lblSetName, lblSetProto, lblSetH, lblSetPt, lblSetU, lblSetPw, lblSetThemeDesc, lblSetPacDesc, lblSetAutostartDesc, lblSetAutoUpdateDesc, lblSetExpDesc, lblSetImpDesc, lblSetAppDesc, lblSetDbgDesc, lblKsState, lblKsMode, lblKsInterval, lblCustName };
             foreach (var l in mutedLabels) { l.ForeColor = _p.muted; l.BackColor = Color.Transparent; }
             lblDbgCopied.ForeColor = _p.ok;
             lblDbgCopied.BackColor = Color.Transparent;
@@ -7413,6 +8597,13 @@ namespace AntigravityProxyApp
             chkSetAuthPac.BackColor = Color.Transparent;
             chkSetAutostart.ForeColor = _p.ink;
             chkSetAutostart.BackColor = Color.Transparent;
+            CheckBox[] ksChecks = { chkKsEnabled, chkKsAllowLan, chkKsAutoFailover, chkKsStrictExit, chkKsBuiltIn, chkKsSavedApps };
+            foreach (var chk in ksChecks)
+            {
+                if (chk == null) continue;
+                chk.ForeColor = _p.ink;
+                chk.BackColor = Color.Transparent;
+            }
             chkCustVisible.ForeColor = _p.ink;
             chkCustVisible.BackColor = Color.Transparent;
             chkCustPrimary.ForeColor = _p.ink;
@@ -7425,20 +8616,19 @@ namespace AntigravityProxyApp
             tbDbgReport.BackColor = _p.inputBg;
             tbDbgReport.ForeColor = _p.ink;
 
-            lbSavedApps.BackColor = _p.inputBg;
-            lbSavedApps.ItemBackColor = _p.inputBg;
-            lbSavedApps.ItemForeColor = _p.ink;
-            lbSavedApps.SubTextColor = _p.muted;
-            lbSavedApps.SelectedItemBackColor = _p.accent;
-            lbSavedApps.SelectedItemForeColor = Color.White;
-            lbCustItems.BackColor = _p.inputBg;
-            lbCustItems.ItemBackColor = _p.inputBg;
-            lbCustItems.ItemForeColor = _p.ink;
-            lbCustItems.SubTextColor = _p.muted;
-            lbCustItems.SelectedItemBackColor = _p.accent;
-            lbCustItems.SelectedItemForeColor = Color.White;
+            UiListBox[] listBoxes = { lbSavedApps, lbCustItems, lbKsExtraApps };
+            foreach (var lb in listBoxes)
+            {
+                if (lb == null) continue;
+                lb.BackColor = _p.inputBg;
+                lb.ItemBackColor = _p.inputBg;
+                lb.ItemForeColor = _p.ink;
+                lb.SubTextColor = _p.muted;
+                lb.SelectedItemBackColor = _p.accent;
+                lb.SelectedItemForeColor = Color.White;
+            }
 
-            UiButton[] secButtons = { btnSettings, btnTheme, btnStatus, btnSpeed, btnAutoProxy, btnCustomizeHome, btnPatch, btnBrowseApp, btnPickInstalledApp, btnSaveApp, btnRunSaved, btnPinToHome, btnDelSaved, btnAddSite, btnSrvRestartXray, btnSrvToggleSys, btnSrvTogglePac, btnSrvPatch, btnSrvToggleTun, btnSrvRefresh, btnCheckUpdate, btnClearEnv, btnSetAdd, btnSetDel, btnSetImportUri, btnSetExport, btnSetImport, btnSetTest, btnSetCancel, btnSetDebug, btnDbgBack, btnDbgRefresh, btnDbgOpenLog, btnCustUp, btnCustDown, btnCustAdd, btnCustDel, btnCustReset, btnCustCancel };
+            UiButton[] secButtons = { btnSettings, btnTheme, btnStatus, btnSpeed, btnAutoProxy, btnCustomizeHome, btnPatch, btnBrowseApp, btnPickInstalledApp, btnSaveApp, btnRunSaved, btnPinToHome, btnDelSaved, btnAddSite, btnSrvRestartXray, btnSrvToggleSys, btnSrvTogglePac, btnSrvPatch, btnSrvToggleTun, btnSrvToggleKs, btnSrvRefresh, btnCheckUpdate, btnClearEnv, btnSetAdd, btnSetDel, btnSetImportUri, btnSetExport, btnSetImport, btnSetTest, btnSetCancel, btnSetDebug, btnKsUnlock, btnKsAddApp, btnKsDelApp, btnDbgBack, btnDbgRefresh, btnDbgOpenLog, btnCustUp, btnCustDown, btnCustAdd, btnCustDel, btnCustReset, btnCustCancel };
             foreach (var b in secButtons) StyleSecondaryButton(b);
 
             if (btnWinMin != null)
@@ -7478,7 +8668,7 @@ namespace AntigravityProxyApp
             btnTheme.IconKind = (_settings.theme == "dark") ? UiIconKind.Sun : UiIconKind.Moon;
             if (_tip != null) _tip.SetToolTip(btnTheme, (_settings.theme == "dark") ? "Переключить на светлую тему" : "Переключить на тёмную тему");
 
-            UiComboBox[] combos = { cbActiveProxy, cbSetList, cbSetProto };
+            UiComboBox[] combos = { cbActiveProxy, cbSetList, cbSetProto, cbKsMode, cbKsInterval };
             foreach (var cb in combos)
             {
                 if (cb == null) continue;
@@ -7496,13 +8686,408 @@ namespace AntigravityProxyApp
             StyleSettingsSubTabs();
             UpdateSysProxyButton();
             UpdateVpnModeButton();
+            UpdateKillSwitchUI();
             Invalidate(true);
+        }
+
+        private void ElevateAndRestart(string extraArg)
+        {
+            try
+            {
+                AppCore.SaveSettings(_settings);
+                var psi = new ProcessStartInfo
+                {
+                    FileName = Application.ExecutablePath,
+                    Arguments = extraArg,
+                    UseShellExecute = true,
+                    Verb = "runas"
+                };
+                Process.Start(psi);
+                PacServer.StopAndCleanup();
+                if (_trayTimer != null) _trayTimer.Stop();
+                if (_ksTimer != null) _ksTimer.Stop();
+                _skipShutdownOnExit = true;
+                _isExiting = true;
+                if (notifyIcon != null)
+                {
+                    notifyIcon.Visible = false;
+                    notifyIcon.Dispose();
+                }
+                Application.Exit();
+            }
+            catch (Exception ex)
+            {
+                AppCore.Log("ElevateAndRestart(" + extraArg + "): " + ex.Message);
+            }
+        }
+
+        private void InitKillSwitchTimer()
+        {
+            if (_ksTimer == null)
+            {
+                _ksTimer = new System.Windows.Forms.Timer();
+                _ksTimer.Tick += async (s, e) => await RunKillSwitchWatchdogTickAsync();
+            }
+            var ks = _settings.killSwitch ?? new KillSwitchSettings();
+            int sec = ks.checkIntervalSec < 5 ? 5 : (ks.checkIntervalSec > 60 ? 60 : ks.checkIntervalSec);
+            _ksTimer.Interval = sec * 1000;
+            if (ks.enabled && AppCore.IsRunAsAdmin())
+            {
+                _ksTimer.Start();
+            }
+            else
+            {
+                _ksTimer.Stop();
+            }
+        }
+
+        private async Task ToggleKillSwitchAction()
+        {
+            var ks = _settings.killSwitch ?? (_settings.killSwitch = new KillSwitchSettings());
+            if (KillSwitchManager.CurrentState == KillSwitchState.Locked || (!ks.enabled && KillSwitchManager.HasLingeringLock()))
+            {
+                await UnlockKillSwitchAction();
+                return;
+            }
+
+            bool next = !ks.enabled;
+            if (next && !AppCore.IsRunAsAdmin())
+            {
+                ks.enabled = true;
+                AppCore.SaveSettings(_settings);
+                ElevateAndRestart("--apply-ks");
+                return;
+            }
+            if (!next && KillSwitchManager.HasLingeringLock() && !AppCore.IsRunAsAdmin())
+            {
+                ElevateAndRestart("--unlock-ks");
+                return;
+            }
+
+            ks.enabled = next;
+            _ksFailCount = 0;
+            AppCore.SaveSettings(_settings);
+            if (chkKsEnabled != null) chkKsEnabled.Checked = next;
+
+            await Task.Run(() =>
+            {
+                if (next)
+                    KillSwitchManager.Apply(_settings, GetActiveProxy(), AppCore.TunEnabled && AppCore.TestTunActive(), false);
+                else
+                    KillSwitchManager.Disarm();
+            });
+
+            InitKillSwitchTimer();
+            UpdateKillSwitchUI();
+            if (_activeTab == 2) RefreshServicesAsync();
+        }
+
+        private async Task UnlockKillSwitchAction()
+        {
+            if (!AppCore.IsRunAsAdmin())
+            {
+                ElevateAndRestart("--unlock-ks");
+                return;
+            }
+            if (_settings.killSwitch == null) _settings.killSwitch = new KillSwitchSettings();
+            _settings.killSwitch.enabled = false;
+            _ksFailCount = 0;
+            AppCore.SaveSettings(_settings);
+            if (chkKsEnabled != null) chkKsEnabled.Checked = false;
+
+            await Task.Run(() => KillSwitchManager.Disarm());
+            InitKillSwitchTimer();
+            UpdateKillSwitchUI();
+            UpdateStatusAsync();
+            if (_activeTab == 2) RefreshServicesAsync();
+        }
+
+        private async Task RunKillSwitchWatchdogTickAsync()
+        {
+            if (_ksChecking) return;
+            var ks = _settings.killSwitch;
+            if (ks == null || !ks.enabled || !AppCore.IsRunAsAdmin()) return;
+            if (KillSwitchManager.CurrentState == KillSwitchState.Disabled || KillSwitchManager.CurrentState == KillSwitchState.Standby)
+                return;
+
+            _ksChecking = true;
+            try
+            {
+                var act = GetActiveProxy();
+                if (act == null || string.IsNullOrEmpty(act.host)) return;
+
+                if (KillSwitchManager.CurrentState == KillSwitchState.Armed)
+                {
+                    bool healthy = await Task.Run(() =>
+                    {
+                        bool pOk = AppCore.TestPort(10809, 500);
+                        bool tOk = !AppCore.TunEnabled || AppCore.TestTunActive();
+                        if (!pOk || !tOk)
+                        {
+                            AppCore.RestartXray();
+                            KillSwitchManager.Apply(_settings, act, AppCore.TunEnabled && AppCore.TestTunActive(), false);
+                            pOk = AppCore.TestPort(10809, 500);
+                            tOk = !AppCore.TunEnabled || AppCore.TestTunActive();
+                        }
+                        if (!pOk || !tOk) return false;
+                        return AppCore.TestProxyAlive(act.host, act.port, act.user, act.pass, act.NormalizedProtocol(), 4500);
+                    });
+
+                    if (healthy)
+                    {
+                        _ksFailCount = 0;
+                        return;
+                    }
+
+                    // Immediate confirmation check after 2 seconds before firing failover/lockout
+                    await Task.Delay(2000);
+                    bool confirm = await Task.Run(() =>
+                        AppCore.TestPort(10809, 500) &&
+                        (!AppCore.TunEnabled || AppCore.TestTunActive()) &&
+                        AppCore.TestProxyAlive(act.host, act.port, act.user, act.pass, act.NormalizedProtocol(), 4500));
+                    if (confirm)
+                    {
+                        _ksFailCount = 0;
+                        return;
+                    }
+
+                    _ksFailCount++;
+                    if (ks.autoFailover && _settings.proxies != null && _settings.proxies.Count > 1)
+                    {
+                        KillSwitchManager.CurrentState = KillSwitchState.Failover;
+                        UpdateKillSwitchUI();
+
+                        int backupIdx = await Task.Run(() =>
+                        {
+                            for (int i = 0; i < _settings.proxies.Count; i++)
+                            {
+                                if (i == _settings.activeProxyIndex) continue;
+                                var cand = _settings.proxies[i];
+                                if (cand == null || string.IsNullOrEmpty(cand.host)) continue;
+                                if (AppCore.TestProxyAlive(cand.host, cand.port, cand.user, cand.pass, cand.NormalizedProtocol(), 4500))
+                                    return i;
+                            }
+                            return -1;
+                        });
+
+                        if (backupIdx >= 0)
+                        {
+                            var bp = _settings.proxies[backupIdx];
+                            _settings.activeProxyIndex = backupIdx;
+                            AppCore.SaveSettings(_settings);
+                            RefreshProxyComboBox();
+
+                            await Task.Run(() =>
+                            {
+                                AppCore.WriteXrayConfig(bp.host, bp.port, bp.user, bp.pass, bp.NormalizedProtocol());
+                                KillSwitchManager.Apply(_settings, bp, AppCore.TunEnabled && AppCore.TestTunActive(), false);
+                                AppCore.RestartXray();
+                                KillSwitchManager.Apply(_settings, bp, AppCore.TunEnabled && AppCore.TestTunActive(), false);
+                            });
+
+                            _ksFailCount = 0;
+                            UpdateKillSwitchUI();
+                            UpdateStatusAsync();
+                            try
+                            {
+                                notifyIcon.ShowBalloonTip(3500, "ZeroG Kill Switch",
+                                    "Основной прокси недоступен. Переключено на резервный: " + bp.name, ToolTipIcon.Info);
+                            }
+                            catch { }
+                            return;
+                        }
+                    }
+
+                    // Fail-Closed Lockout
+                    await Task.Run(() => KillSwitchManager.Apply(_settings, act, AppCore.TunEnabled && AppCore.TestTunActive(), true));
+                    UpdateKillSwitchUI();
+                    UpdateStatusAsync();
+                    try
+                    {
+                        notifyIcon.ShowBalloonTip(4500, "ZeroG Kill Switch — БЛОКИРОВКА",
+                            "Прокси перестал отвечать. Весь целевой трафик заблокирован (Fail-Closed).", ToolTipIcon.Warning);
+                    }
+                    catch { }
+                }
+                else if (KillSwitchManager.CurrentState == KillSwitchState.Locked)
+                {
+                    int recoveredIdx = await Task.Run(() =>
+                    {
+                        if (AppCore.TestProxyAlive(act.host, act.port, act.user, act.pass, act.NormalizedProtocol(), 4500))
+                            return _settings.activeProxyIndex;
+                        if (ks.autoFailover && _settings.proxies != null && _settings.proxies.Count > 1)
+                        {
+                            for (int i = 0; i < _settings.proxies.Count; i++)
+                            {
+                                if (i == _settings.activeProxyIndex) continue;
+                                var cand = _settings.proxies[i];
+                                if (cand == null || string.IsNullOrEmpty(cand.host)) continue;
+                                if (AppCore.TestProxyAlive(cand.host, cand.port, cand.user, cand.pass, cand.NormalizedProtocol(), 4500))
+                                    return i;
+                            }
+                        }
+                        return -1;
+                    });
+
+                    if (recoveredIdx >= 0)
+                    {
+                        var rp = _settings.proxies[recoveredIdx];
+                        if (recoveredIdx != _settings.activeProxyIndex)
+                        {
+                            _settings.activeProxyIndex = recoveredIdx;
+                            AppCore.SaveSettings(_settings);
+                            RefreshProxyComboBox();
+                        }
+
+                        await Task.Run(() =>
+                        {
+                            AppCore.WriteXrayConfig(rp.host, rp.port, rp.user, rp.pass, rp.NormalizedProtocol());
+                            KillSwitchManager.Apply(_settings, rp, AppCore.TunEnabled && AppCore.TestTunActive(), false);
+                            AppCore.RestartXray();
+                            KillSwitchManager.Apply(_settings, rp, AppCore.TunEnabled && AppCore.TestTunActive(), false);
+                        });
+
+                        _ksFailCount = 0;
+                        UpdateKillSwitchUI();
+                        UpdateStatusAsync();
+                        try
+                        {
+                            notifyIcon.ShowBalloonTip(3500, "ZeroG Kill Switch — Восстановлено",
+                                "Связь с прокси восстановлена (" + rp.name + "). Блокировка снята.", ToolTipIcon.Info);
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                AppCore.Log("KS Watchdog tick error: " + ex.Message);
+            }
+            finally
+            {
+                _ksChecking = false;
+            }
+        }
+
+        private void UpdateKillSwitchUI()
+        {
+            if (btnKillSwitch == null) return;
+            var ks = _settings.killSwitch ?? new KillSwitchSettings();
+            bool lingering = !ks.enabled && KillSwitchManager.HasLingeringLock();
+            bool isAdmin = AppCore.IsRunAsAdmin();
+            var st = KillSwitchManager.CurrentState;
+
+            if (lingering)
+            {
+                btnKillSwitch.Text = "Разблок. сеть!";
+                btnKillSwitch.Fill = _p.err;
+                btnKillSwitch.Hover = Color.FromArgb(220, 38, 38);
+                btnKillSwitch.Pressed = Color.FromArgb(185, 28, 28);
+                btnKillSwitch.BorderWidth = 0;
+                btnKillSwitch.ForeColor = Color.White;
+                btnKillSwitch.DotColor = Color.White;
+            }
+            else if (!ks.enabled)
+            {
+                btnKillSwitch.Text = "Kill Switch: выкл";
+                StyleSecondaryButton(btnKillSwitch);
+                btnKillSwitch.DotColor = _p.muted;
+            }
+            else if (!isAdmin)
+            {
+                btnKillSwitch.Text = "Kill Switch: админ";
+                StyleSecondaryButton(btnKillSwitch);
+                btnKillSwitch.DotColor = _p.warn;
+            }
+            else if (st == KillSwitchState.Locked)
+            {
+                btnKillSwitch.Text = "Kill Switch: БЛОК";
+                btnKillSwitch.Fill = _p.err;
+                btnKillSwitch.Hover = Color.FromArgb(220, 38, 38);
+                btnKillSwitch.Pressed = Color.FromArgb(185, 28, 28);
+                btnKillSwitch.BorderWidth = 0;
+                btnKillSwitch.ForeColor = Color.White;
+                btnKillSwitch.DotColor = Color.White;
+            }
+            else if (st == KillSwitchState.Standby)
+            {
+                btnKillSwitch.Text = "Kill Switch: ждёт TUN";
+                StyleSecondaryButton(btnKillSwitch);
+                btnKillSwitch.DotColor = _p.warn;
+            }
+            else if (st == KillSwitchState.Failover)
+            {
+                btnKillSwitch.Text = "Kill Switch: поиск…";
+                StyleSecondaryButton(btnKillSwitch);
+                btnKillSwitch.DotColor = _p.warn;
+            }
+            else
+            {
+                btnKillSwitch.Text = "Kill Switch: вкл";
+                StylePrimaryButton(btnKillSwitch);
+                btnKillSwitch.DotColor = Color.White;
+            }
+            btnKillSwitch.Invalidate();
+
+            if (lblKsState != null && dotKsState != null && btnKsUnlock != null)
+            {
+                int ruleCnt = KillSwitchManager.CountActiveRules();
+                if (lingering)
+                {
+                    dotKsState.DotColor = _p.err;
+                    lblKsState.Text = "Обнаружена блокировка прошлой сессии (" + ruleCnt + " правил)";
+                    lblKsState.ForeColor = _p.err;
+                    btnKsUnlock.Enabled = true;
+                }
+                else if (!ks.enabled)
+                {
+                    dotKsState.DotColor = _p.muted;
+                    lblKsState.Text = "Отключён · трафик идёт без блокировки";
+                    lblKsState.ForeColor = _p.muted;
+                    btnKsUnlock.Enabled = false;
+                }
+                else if (!isAdmin)
+                {
+                    dotKsState.DotColor = _p.warn;
+                    lblKsState.Text = "Требуются права администратора (нажмите «Сохранить»)";
+                    lblKsState.ForeColor = _p.warn;
+                    btnKsUnlock.Enabled = true;
+                }
+                else if (st == KillSwitchState.Locked)
+                {
+                    dotKsState.DotColor = _p.err;
+                    lblKsState.Text = "БЛОКИРОВКА: прокси недоступен (" + ruleCnt + " правил)";
+                    lblKsState.ForeColor = _p.err;
+                    btnKsUnlock.Enabled = true;
+                }
+                else if (st == KillSwitchState.Standby)
+                {
+                    dotKsState.DotColor = _p.warn;
+                    lblKsState.Text = "Ожидание TUN · активируется вместе с VPN на всё";
+                    lblKsState.ForeColor = _p.warn;
+                    btnKsUnlock.Enabled = true;
+                }
+                else if (st == KillSwitchState.Failover)
+                {
+                    dotKsState.DotColor = _p.warn;
+                    lblKsState.Text = "Failover: проверка резервного прокси…";
+                    lblKsState.ForeColor = _p.warn;
+                    btnKsUnlock.Enabled = true;
+                }
+                else
+                {
+                    dotKsState.DotColor = _p.ok;
+                    lblKsState.Text = string.Format("Активен ({0}) · правил Firewall: {1}", ks.NormalizedMode(), ruleCnt);
+                    lblKsState.ForeColor = _p.ok;
+                    btnKsUnlock.Enabled = true;
+                }
+            }
         }
 
         private void UpdateSysProxyButton()
         {
             bool on = AppCore.TestSystemProxy();
-            btnSysProxy.Text = on ? "Системный прокси: включён" : "Системный прокси: выключен";
+            btnSysProxy.Text = on ? "Сис. прокси: вкл" : "Сис. прокси: выкл";
             btnSysProxy.DotColor = on ? _p.ok : _p.muted;
             if (on)
             {
@@ -7520,7 +9105,7 @@ namespace AntigravityProxyApp
         private void UpdateVpnModeButton()
         {
             bool on = AppCore.TunEnabled && AppCore.TestTunActive();
-            btnVpnMode.Text = on ? "VPN TUN: включён" : "VPN на всё (TUN)";
+            btnVpnMode.Text = on ? "VPN TUN: вкл" : "VPN TUN: выкл";
             if (on)
             {
                 btnVpnMode.Fill = _p.tunActive;
@@ -7625,9 +9210,18 @@ namespace AntigravityProxyApp
                 await Task.Run(() =>
                 {
                     AppCore.WriteXrayConfig(p.host, p.port, p.user, p.pass, p.NormalizedProtocol());
+                    if (_settings.killSwitch != null && _settings.killSwitch.enabled && AppCore.IsRunAsAdmin())
+                    {
+                        KillSwitchManager.Apply(_settings, p, AppCore.TunEnabled && AppCore.TestTunActive(), false);
+                    }
                     AppCore.RestartXray();
+                    if (_settings.killSwitch != null && _settings.killSwitch.enabled && AppCore.IsRunAsAdmin())
+                    {
+                        KillSwitchManager.Apply(_settings, p, AppCore.TunEnabled && AppCore.TestTunActive(), false);
+                    }
                 });
 
+                UpdateKillSwitchUI();
                 UpdateStatusAsync();
                 if (_activeTab == 2) RefreshServicesAsync();
             }
@@ -7695,6 +9289,19 @@ namespace AntigravityProxyApp
             string proxyName = (active != null && !string.IsNullOrEmpty(active.name)) ? active.name : "Прокси";
             string proto = (active != null) ? active.NormalizedProtocol().ToUpperInvariant() : "HTTP";
             string where = (active != null && !string.IsNullOrEmpty(active.host)) ? string.Format("{0}:{1}", active.host, active.port) : "не задан";
+
+            if (KillSwitchManager.CurrentState == KillSwitchState.Locked)
+            {
+                lblStatus.Text = "Kill Switch: СЕТЬ ЗАБЛОКИРОВАНА";
+                lblStatus.ForeColor = _p.err;
+                dotNode.DotColor = _p.err;
+                dotHeader.DotColor = _p.err;
+                lblHeaderStatus.Text = "Kill Switch: трафик заблокирован";
+                lblDetail.Text = "Ожидание восстановления прокси или нажмите «Разблокировать»";
+                lblNodeMeta.Text = string.Format("{0} ({1} · {2})", proxyName, proto, where);
+                UpdateTrayIcon(TrayStatus.Err, "ZeroG — Kill Switch БЛОКИРОВКА");
+                return;
+            }
 
             if (string.IsNullOrEmpty(AppCore.FindXrayExe()))
             {
@@ -7940,6 +9547,51 @@ namespace AntigravityProxyApp
                 lblSrvTunVal.Text = AppCore.IsRunAsAdmin() ? "Выключен" : "Выключен (потребуются права админа)";
                 lblSrvTunVal.ForeColor = _p.muted;
                 btnSrvToggleTun.Text = "Включить";
+            }
+
+            // 5c. Kill Switch
+            var ksSnap = KillSwitchManager.GetSnapshot(_settings);
+            if (ksSnap.HasLingeringLock)
+            {
+                dotSrvKs.DotColor = _p.err;
+                lblSrvKsVal.Text = string.Format("Остаточная блокировка ({0} правил)", ksSnap.ActiveRulesCount);
+                lblSrvKsVal.ForeColor = _p.err;
+                btnSrvToggleKs.Text = "Разблокировать";
+            }
+            else if (_settings.killSwitch == null || !_settings.killSwitch.enabled)
+            {
+                dotSrvKs.DotColor = _p.muted;
+                lblSrvKsVal.Text = "Отключён";
+                lblSrvKsVal.ForeColor = _p.muted;
+                btnSrvToggleKs.Text = "Включить";
+            }
+            else if (ksSnap.RequiresAdmin)
+            {
+                dotSrvKs.DotColor = _p.warn;
+                lblSrvKsVal.Text = "Требуются права администратора";
+                lblSrvKsVal.ForeColor = _p.warn;
+                btnSrvToggleKs.Text = "Включить";
+            }
+            else if (ksSnap.State == KillSwitchState.Locked)
+            {
+                dotSrvKs.DotColor = _p.err;
+                lblSrvKsVal.Text = string.Format("БЛОКИРОВКА · {0} ({1} правил)", ksSnap.Mode, ksSnap.ActiveRulesCount);
+                lblSrvKsVal.ForeColor = _p.err;
+                btnSrvToggleKs.Text = "Разблокировать";
+            }
+            else if (ksSnap.State == KillSwitchState.Standby)
+            {
+                dotSrvKs.DotColor = _p.warn;
+                lblSrvKsVal.Text = "Ожидание TUN (активируется с VPN на всё)";
+                lblSrvKsVal.ForeColor = _p.warn;
+                btnSrvToggleKs.Text = "Выключить";
+            }
+            else
+            {
+                dotSrvKs.DotColor = _p.ok;
+                lblSrvKsVal.Text = string.Format("Активен ({0}) · правил: {1}", ksSnap.Mode, ksSnap.ActiveRulesCount);
+                lblSrvKsVal.ForeColor = _p.ok;
+                btnSrvToggleKs.Text = "Выключить";
             }
 
             // 6. Active Processes
@@ -8212,8 +9864,12 @@ namespace AntigravityProxyApp
             trayMenu.Items.Add(miProfiles);
             var miSysProxy = new ToolStripMenuItem("Системный прокси");
             var miTun = new ToolStripMenuItem("VPN на всё (TUN)");
+            var miKs = new ToolStripMenuItem("Kill Switch (Fail-Closed)");
+            var miKsUnlock = new ToolStripMenuItem("Разблокировать сеть (Kill Switch)");
             trayMenu.Items.Add(miSysProxy);
             trayMenu.Items.Add(miTun);
+            trayMenu.Items.Add(miKs);
+            trayMenu.Items.Add(miKsUnlock);
             trayMenu.Items.Add(new ToolStripSeparator());
             var miLaunchAg = trayMenu.Items.Add("Запустить Antigravity");
             var miLaunchCodex = trayMenu.Items.Add("Запустить Codex");
@@ -8244,10 +9900,15 @@ namespace AntigravityProxyApp
                 }
                 miSysProxy.Checked = AppCore.TestSystemProxy();
                 miTun.Checked = AppCore.TunEnabled && AppCore.TestTunActive();
+                bool ksEn = (_settings.killSwitch != null && _settings.killSwitch.enabled);
+                miKs.Checked = ksEn;
+                miKsUnlock.Visible = (KillSwitchManager.CurrentState == KillSwitchState.Locked) || (!ksEn && KillSwitchManager.HasLingeringLock());
             };
 
             miSysProxy.Click += (s, e) => { btnSysProxy.PerformClick(); };
             miTun.Click += (s, e) => { btnVpnMode.PerformClick(); };
+            miKs.Click += async (s, e) => await ToggleKillSwitchAction();
+            miKsUnlock.Click += async (s, e) => await UnlockKillSwitchAction();
             miLaunchAg.Click += (s, e) => { ExecuteHomeButton(new HomeButtonItem { id = "antigravity" }); };
             miLaunchCodex.Click += (s, e) => { ExecuteHomeButton(new HomeButtonItem { id = "codex" }); };
 
@@ -8280,7 +9941,8 @@ namespace AntigravityProxyApp
             miExit.Click += (s, e) =>
             {
                 if (_trayTimer != null) _trayTimer.Stop();
-                AppCore.ShutdownAll();
+                if (_ksTimer != null) _ksTimer.Stop();
+                AppCore.ShutdownAll(true);
                 _isExiting = true;
                 notifyIcon.Visible = false;
                 notifyIcon.Dispose();
@@ -8297,6 +9959,8 @@ namespace AntigravityProxyApp
         {
             bool enableTunOnStart = false;
             bool startMinimized = false;
+            bool applyKsOnStart = false;
+            bool unlockKsOnStart = false;
             if (args != null)
             {
                 foreach (var a in args)
@@ -8305,6 +9969,10 @@ namespace AntigravityProxyApp
                         enableTunOnStart = true;
                     if (string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase))
                         startMinimized = true;
+                    if (string.Equals(a, "--apply-ks", StringComparison.OrdinalIgnoreCase))
+                        applyKsOnStart = true;
+                    if (string.Equals(a, "--unlock-ks", StringComparison.OrdinalIgnoreCase))
+                        unlockKsOnStart = true;
                 }
             }
 
@@ -8327,7 +9995,7 @@ namespace AntigravityProxyApp
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MainForm(enableTunOnStart, startMinimized));
+            Application.Run(new MainForm(enableTunOnStart, startMinimized, applyKsOnStart, unlockKsOnStart));
         }
     }
 }

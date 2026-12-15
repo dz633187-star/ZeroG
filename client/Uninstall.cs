@@ -1,8 +1,12 @@
 using System;
+using System.Collections;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -184,18 +188,30 @@ namespace AntigravityProxyUninstall
                     }
                 }
 
+                // 2b. Снимаем правила Kill Switch (чтобы не оставить заблокированную сеть)
+                CleanupKillSwitchFirewall();
+
                 // 3. Удаляем ярлыки
                 string desktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
-                string desktopLnk = Path.Combine(desktop, "Antigravity Proxy.lnk");
-                if (File.Exists(desktopLnk)) File.Delete(desktopLnk);
+                foreach (var lnk in new[] { "Antigravity Proxy.lnk", "ZeroG.lnk" })
+                {
+                    string dp = Path.Combine(desktop, lnk);
+                    if (File.Exists(dp)) File.Delete(dp);
+                }
 
                 string programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
-                string startLnk = Path.Combine(programs, "Antigravity Proxy.lnk");
-                if (File.Exists(startLnk)) File.Delete(startLnk);
+                foreach (var lnk in new[] { "Antigravity Proxy.lnk", "ZeroG.lnk" })
+                {
+                    string sp = Path.Combine(programs, lnk);
+                    if (File.Exists(sp)) File.Delete(sp);
+                }
 
                 string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-                string taskbarLnk = Path.Combine(appData, @"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\Antigravity Proxy.lnk");
-                if (File.Exists(taskbarLnk)) File.Delete(taskbarLnk);
+                foreach (var lnk in new[] { "Antigravity Proxy.lnk", "ZeroG.lnk" })
+                {
+                    string tp = Path.Combine(appData, @"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\" + lnk);
+                    if (File.Exists(tp)) File.Delete(tp);
+                }
 
                 // 4. Удаляем запись из реестра
                 try
@@ -260,6 +276,79 @@ namespace AntigravityProxyUninstall
                 btnUninstall.Enabled = true;
                 btnCancel.Enabled = true;
             }
+        }
+        private static void CleanupKillSwitchFirewall()
+        {
+            string localApp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AntigravityProxy");
+            string ksStatePath = Path.Combine(localApp, "ks_state.json");
+
+            try
+            {
+                bool isAdmin = false;
+                using (var id = WindowsIdentity.GetCurrent())
+                {
+                    isAdmin = new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
+                }
+
+                Type policyType = Type.GetTypeFromProgID("HNetCfg.FwPolicy2");
+                if (policyType != null)
+                {
+                    object policy = Activator.CreateInstance(policyType);
+                    object rules = policy.GetType().InvokeMember("Rules", BindingFlags.GetProperty, null, policy, null);
+                    var names = new List<string>();
+                    foreach (object r in (IEnumerable)rules)
+                    {
+                        try
+                        {
+                            string name = (r.GetType().InvokeMember("Name", BindingFlags.GetProperty, null, r, null) as string) ?? "";
+                            string grp = (r.GetType().InvokeMember("Grouping", BindingFlags.GetProperty, null, r, null) as string) ?? "";
+                            if (name.StartsWith("ZeroG_KS_", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(grp, "ZeroG Kill Switch", StringComparison.OrdinalIgnoreCase))
+                            {
+                                if (!string.IsNullOrEmpty(name)) names.Add(name);
+                            }
+                        }
+                        catch { }
+                    }
+
+                    bool hasPolicyMod = File.Exists(ksStatePath);
+                    if ((names.Count > 0 || hasPolicyMod) && !isAdmin)
+                    {
+                        var psi = new ProcessStartInfo
+                        {
+                            FileName = "cmd.exe",
+                            Arguments = "/c netsh advfirewall set allprofiles firewallpolicy blockinbound,allowoutbound & netsh advfirewall firewall delete rule name=all group=\"ZeroG Kill Switch\"",
+                            UseShellExecute = true,
+                            Verb = "runas",
+                            WindowStyle = ProcessWindowStyle.Hidden
+                        };
+                        try
+                        {
+                            var proc = Process.Start(psi);
+                            if (proc != null) proc.WaitForExit(8000);
+                        }
+                        catch { }
+                    }
+                    else if (isAdmin)
+                    {
+                        if (hasPolicyMod)
+                        {
+                            int[] profiles = { 1, 2, 4 };
+                            foreach (int prof in profiles)
+                            {
+                                try { policy.GetType().InvokeMember("DefaultOutboundAction", BindingFlags.SetProperty, null, policy, new object[] { prof, 1 }); } catch { }
+                            }
+                        }
+                        foreach (var n in names)
+                        {
+                            try { rules.GetType().InvokeMember("Remove", BindingFlags.InvokeMethod, null, rules, new object[] { n }); } catch { }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            try { if (File.Exists(ksStatePath)) File.Delete(ksStatePath); } catch { }
         }
     }
 
