@@ -140,7 +140,7 @@ namespace AntigravityProxyApp
             autoFailover = true;
             checkIntervalSec = 10;
             protectBuiltInApps = true;
-            protectSavedApps = true;
+            protectSavedApps = false;
             extraApps = new List<string>();
         }
 
@@ -1669,14 +1669,6 @@ namespace AntigravityProxyApp
                 try { addExe(AppCore.FindCodexApp()); } catch { }
                 try { addExe(AppCore.FindOpenCodeGui()); } catch { }
                 try { addExe(AppCore.FindOpenCodeCli()); } catch { }
-            }
-
-            if (ks.protectSavedApps && s != null && s.customApps != null)
-            {
-                foreach (var ca in s.customApps)
-                {
-                    if (ca != null) addExe(ca.path);
-                }
             }
 
             if (ks.extraApps != null)
@@ -8747,6 +8739,13 @@ namespace AntigravityProxyApp
             _ksListPaths.Clear();
             _ksListIsAuto.Clear();
 
+            Func<string, string, string> formatTitle = (display, exePath) =>
+            {
+                string fn = Path.GetFileName(exePath ?? "").ToLowerInvariant();
+                bool isBr = (fn == "chrome.exe" || fn == "msedge.exe" || fn == "firefox.exe" || fn == "brave.exe" || fn == "opera.exe" || fn == "vivaldi.exe" || fn == "browser.exe");
+                return (isBr && !display.Contains("[браузер]")) ? (display + " [браузер]") : display;
+            };
+
             // 1. Auto built-in items first (Antigravity + language_server + Codex + OpenCode)
             foreach (var a in autoApps)
             {
@@ -8765,7 +8764,7 @@ namespace AntigravityProxyApp
                 foreach (var a in autoApps) if (string.Equals(a, c.Value, StringComparison.OrdinalIgnoreCase)) { isAuto = true; break; }
                 if (isAuto) continue;
                 if (q.Length > 0 && !c.Key.ToLowerInvariant().Contains(q) && !c.Value.ToLowerInvariant().Contains(q)) continue;
-                lbKsExtraApps.Items.Add(string.Format("[+] {0}\n{1}", c.Key, c.Value));
+                lbKsExtraApps.Items.Add(string.Format("[+] {0}\n{1}", formatTitle(c.Key, c.Value), c.Value));
                 _ksListPaths.Add(c.Value);
                 _ksListIsAuto.Add(false);
             }
@@ -8778,7 +8777,7 @@ namespace AntigravityProxyApp
                 foreach (var a in autoApps) if (string.Equals(a, c.Value, StringComparison.OrdinalIgnoreCase)) { isAuto = true; break; }
                 if (isAuto) continue;
                 if (q.Length > 0 && !c.Key.ToLowerInvariant().Contains(q) && !c.Value.ToLowerInvariant().Contains(q)) continue;
-                lbKsExtraApps.Items.Add(string.Format("[ ] {0}\n{1}", c.Key, c.Value));
+                lbKsExtraApps.Items.Add(string.Format("[ ] {0}\n{1}", formatTitle(c.Key, c.Value), c.Value));
                 _ksListPaths.Add(c.Value);
                 _ksListIsAuto.Add(false);
             }
