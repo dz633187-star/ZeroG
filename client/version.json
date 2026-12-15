@@ -1,5 +1,5 @@
 {
-  "version": "2.1.3",
-  "downloadUrl": "https://github.com/dz633187-star/ZeroG/releases/download/v2.1.3/AntigravityProxy.exe",
-  "notes": "Исправлен таймаут самописного патчера региона: патчер больше не перебирает весь каталог Antigravity рекурсивно, а поиск байтов не компилирует C# на лету (Add-Type). Патч теперь срабатывает быстро на любых машинах."
+  "version": "2.2.0",
+  "downloadUrl": "https://github.com/dz633187-star/ZeroG/releases/download/v2.2.0/AntigravityProxy.exe",
+  "notes": "Fail-Closed Kill Switch через Windows Defender Firewall (режимы приложений, TUN и строгий системный режим), watchdog проверки прокси с автопереключением профиля и разделом Настройки → Защита."
 }
