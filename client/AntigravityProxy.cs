@@ -928,6 +928,41 @@ namespace AntigravityProxyApp
         }
     }
 
+    public class HoverWheelMessageFilter : IMessageFilter
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT { public int X; public int Y; }
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr WindowFromPoint(POINT pt);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        public bool PreFilterMessage(ref Message m)
+        {
+            if (m.Msg != 0x020A) return false;
+            var pos = Cursor.Position;
+            POINT pt;
+            pt.X = pos.X;
+            pt.Y = pos.Y;
+            IntPtr h = WindowFromPoint(pt);
+            if (h == IntPtr.Zero || h == m.HWnd) return false;
+
+            Control c = Control.FromHandle(h);
+            while (c != null && !(c is UiListBox) && !(c is TextBox) && !(c is ListBox) && !(c is ScrollableControl))
+            {
+                c = c.Parent;
+            }
+            if (c != null && c.Visible && c.IsHandleCreated)
+            {
+                SendMessage(c.Handle, m.Msg, m.WParam, m.LParam);
+                return true;
+            }
+            return false;
+        }
+    }
+
     public class UiListBox : ListBox
     {
         [DllImport("user32.dll")]
@@ -954,12 +989,28 @@ namespace AntigravityProxyApp
 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == 0x020A) // WM_MOUSEWHEEL: manual smooth scroll even with native scrollbar hidden
+            {
+                long wp = m.WParam.ToInt64();
+                int delta = (short)((wp >> 16) & 0xFFFF);
+                int step = (delta > 0) ? -2 : 2;
+                int visible = Math.Max(1, ClientSize.Height / Math.Max(1, ItemHeight));
+                int maxTop = Math.Max(0, Items.Count - visible);
+                int nextTop = Math.Max(0, Math.Min(maxTop, TopIndex + step));
+                if (nextTop != TopIndex)
+                {
+                    TopIndex = nextTop;
+                    Invalidate();
+                }
+                m.Result = IntPtr.Zero;
+                return;
+            }
             if (m.Msg == 0x0083) // WM_NCCALCSIZE: hide native white scrollbar
             {
                 ShowScrollBar(Handle, SB_BOTH, false);
             }
             base.WndProc(ref m);
-            if (m.Msg == 0x000F || m.Msg == 0x0005 || m.Msg == 0x0115 || m.Msg == 0x020A)
+            if (m.Msg == 0x000F || m.Msg == 0x0005 || m.Msg == 0x0115 || m.Msg == 0x0114)
             {
                 ShowScrollBar(Handle, SB_BOTH, false);
             }
@@ -984,8 +1035,70 @@ namespace AntigravityProxyApp
             string title = parts[0];
             string sub = parts.Length > 1 ? parts[1] : "";
 
-            var rTitle = new Rectangle(e.Bounds.X + 10, e.Bounds.Y + 4, Math.Max(0, e.Bounds.Width - 16), 18);
-            var rSub = new Rectangle(e.Bounds.X + 10, e.Bounds.Y + 21, Math.Max(0, e.Bounds.Width - 16), 15);
+            int textLeft = e.Bounds.X + 10;
+            int checkKind = 0; // 0=none, 1=checked([+]), 2=unchecked([ ]), 3=auto([А])
+            if (title.StartsWith("[+] ")) { checkKind = 1; title = title.Substring(4); }
+            else if (title.StartsWith("[ ] ")) { checkKind = 2; title = title.Substring(4); }
+            else if (title.StartsWith("[А] ")) { checkKind = 3; title = title.Substring(4); }
+
+            if (checkKind > 0)
+            {
+                var prevSmooth = e.Graphics.SmoothingMode;
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                int boxSize = 14;
+                int bx = e.Bounds.X + 10;
+                int by = e.Bounds.Y + (e.Bounds.Height - boxSize) / 2;
+                var boxRect = new RectangleF(bx, by, boxSize, boxSize);
+                using (var path = UiDraw.RoundRectF(boxRect, 3.5f))
+                {
+                    if (checkKind == 1)
+                    {
+                        Color fill = isSelected ? Color.White : SelectedItemBackColor;
+                        Color mark = isSelected ? SelectedItemBackColor : Color.White;
+                        using (var fb = new SolidBrush(fill)) e.Graphics.FillPath(fb, path);
+                        using (var cp = new Pen(mark, 1.8f))
+                        {
+                            cp.StartCap = LineCap.Round;
+                            cp.EndCap = LineCap.Round;
+                            cp.LineJoin = LineJoin.Round;
+                            e.Graphics.DrawLines(cp, new PointF[] {
+                                new PointF(bx + 3.2f, by + 7.2f),
+                                new PointF(bx + 6.0f, by + 10.2f),
+                                new PointF(bx + 10.8f, by + 4.2f)
+                            });
+                        }
+                    }
+                    else if (checkKind == 3)
+                    {
+                        Color fill = Color.FromArgb(isSelected ? 180 : 120, SubTextColor);
+                        using (var fb = new SolidBrush(fill)) e.Graphics.FillPath(fb, path);
+                        using (var cp = new Pen(Color.White, 1.6f))
+                        {
+                            cp.StartCap = LineCap.Round;
+                            cp.EndCap = LineCap.Round;
+                            e.Graphics.DrawLines(cp, new PointF[] {
+                                new PointF(bx + 3.5f, by + 7.2f),
+                                new PointF(bx + 6.0f, by + 9.8f),
+                                new PointF(bx + 10.5f, by + 4.5f)
+                            });
+                        }
+                    }
+                    else
+                    {
+                        using (var bp = new Pen(isSelected ? Color.White : SubTextColor, 1.3f))
+                            e.Graphics.DrawPath(bp, path);
+                    }
+                }
+                e.Graphics.SmoothingMode = prevSmooth;
+                textLeft += 22;
+            }
+
+            int visibleCount = Math.Max(1, ClientSize.Height / Math.Max(1, ItemHeight));
+            int rightReserve = (Items.Count > visibleCount) ? 10 : 6;
+            int textWidth = Math.Max(0, e.Bounds.Right - textLeft - rightReserve);
+
+            var rTitle = new Rectangle(textLeft, e.Bounds.Y + 3, textWidth, 17);
+            var rSub = new Rectangle(textLeft, e.Bounds.Y + 19, textWidth, 15);
 
             TextRenderer.DrawText(e.Graphics, title, UiFonts.Semibold9, rTitle, fg,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
@@ -993,6 +1106,25 @@ namespace AntigravityProxyApp
             {
                 TextRenderer.DrawText(e.Graphics, sub, UiFonts.Regular8, rSub, subFg,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+            }
+
+            // Draw subtle minimal scroll indicator strip on right edge when scrollable
+            if (Items.Count > visibleCount)
+            {
+                int trackTop = 2;
+                int trackH = Math.Max(10, ClientSize.Height - 4);
+                int thumbH = Math.Max(16, (trackH * visibleCount) / Items.Count);
+                int maxTop = Math.Max(1, Items.Count - visibleCount);
+                int thumbY = trackTop + ((trackH - thumbH) * Math.Min(TopIndex, maxTop)) / maxTop;
+                int interTop = Math.Max(e.Bounds.Top, thumbY);
+                int interBot = Math.Min(e.Bounds.Bottom, thumbY + thumbH);
+                if (interBot > interTop)
+                {
+                    using (var sb = new SolidBrush(Color.FromArgb(140, SubTextColor)))
+                    {
+                        e.Graphics.FillRectangle(sb, e.Bounds.Right - 4, interTop, 3, interBot - interTop);
+                    }
+                }
             }
         }
     }
@@ -1639,6 +1771,12 @@ namespace AntigravityProxyApp
                             : "0.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255,2000::/3,fc00::/7,fe80::/10";
 
                         var apps = ResolveProtectedApps(settings);
+                        if (apps.Count == 0)
+                        {
+                            LastError = "Выберите хотя бы одно приложение для защиты";
+                            DisarmInternal();
+                            return false;
+                        }
                         for (int i = 0; i < apps.Count; i++)
                         {
                             AddRule(rules, RulePrefix + "Block_App_" + i, ACTION_BLOCK, apps[i], remoteBlock, 256, null, null);
@@ -1689,11 +1827,18 @@ namespace AntigravityProxyApp
                             if (!string.IsNullOrEmpty(cip) && !allProxyIps.Contains(cip)) allProxyIps.Add(cip);
                     }
 
+                    if (!lockedDown && activeIps.Count == 0)
+                    {
+                        LastError = "Не удалось определить IP активного прокси-сервера";
+                        return false;
+                    }
+
                     EnsureBaselineSaved(policy, mode, allProxyIps);
                     RemoveAllOurRules(policy);
 
-                    // 1. Always allow loopback so local 127.0.0.1:10808/10809 & UI probes work
-                    AddRule(rules, RulePrefix + "Allow_Loopback", ACTION_ALLOW, null, "127.0.0.0/8,::1", 256, null, null);
+                    // 1. Always allow local IPv4 loopback so local 127.0.0.1:10808/10809 & UI probes work
+                    // (Do NOT include ::1 here — HNetCfg.FwRule throws E_INVALIDARG on ",::1"; IPv6 loopback is implicitly permitted)
+                    AddRule(rules, RulePrefix + "Allow_Loopback", ACTION_ALLOW, null, "127.0.0.0/8", 256, null, null);
 
                     // 2. Optional LAN + DHCP
                     if (ks.allowLan)
@@ -4151,9 +4296,53 @@ namespace AntigravityProxyApp
         {
             var result = new List<KeyValuePair<string, string>>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            string selfExe = "";
+            string xrayExe = "";
+            try { selfExe = Path.GetFullPath(Application.ExecutablePath); } catch { }
+            try { string xr = FindXrayExe(); if (!string.IsNullOrEmpty(xr)) xrayExe = Path.GetFullPath(xr); } catch { }
+
+            Action<string, string> addApp = (display, target) =>
+            {
+                if (string.IsNullOrEmpty(display) || string.IsNullOrEmpty(target)) return;
+                try
+                {
+                    string clean = Path.GetFullPath(target.Trim().Trim('"'));
+                    if (!clean.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return;
+                    if (!File.Exists(clean)) return;
+                    if (!string.IsNullOrEmpty(selfExe) && string.Equals(clean, selfExe, StringComparison.OrdinalIgnoreCase)) return;
+                    if (!string.IsNullOrEmpty(xrayExe) && string.Equals(clean, xrayExe, StringComparison.OrdinalIgnoreCase)) return;
+
+                    string fn = Path.GetFileName(clean).ToLowerInvariant();
+                    if (fn.Contains("unins") || fn == "msiexec.exe" || fn == "cmd.exe" || fn == "powershell.exe" ||
+                        fn == "pwsh.exe" || fn.StartsWith("setup") || fn == "updater.exe" || fn == "update.exe")
+                        return;
+
+                    if (seen.Add(clean))
+                        result.Add(new KeyValuePair<string, string>(display.Trim(), clean));
+                }
+                catch { }
+            };
+
+            // 1. Built-in / well-known apps
+            try
+            {
+                foreach (var ag in FindAllAntigravityApps()) addApp("Antigravity IDE", ag);
+                string codex = FindCodexApp();
+                if (!string.IsNullOrEmpty(codex)) addApp("Codex (Desktop)", codex);
+                string oc = FindOpenCodeGui();
+                if (!string.IsNullOrEmpty(oc)) addApp("OpenCode", oc);
+                string tg = FindTelegramApp();
+                if (!string.IsNullOrEmpty(tg)) addApp("Telegram Desktop", tg);
+                foreach (var br in FindInstalledBrowsers()) addApp(br.Key, br.Value);
+            }
+            catch { }
+
+            // 2. Start Menu + Desktop .lnk shortcuts
             string[] roots = {
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Start Menu\Programs"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"Microsoft\Windows\Start Menu\Programs")
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"Microsoft\Windows\Start Menu\Programs"),
+                Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory)
             };
 
             object shell = null;
@@ -4166,7 +4355,7 @@ namespace AntigravityProxyApp
 
             foreach (var root in roots)
             {
-                if (!Directory.Exists(root)) continue;
+                if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) continue;
                 string[] lnks;
                 try { lnks = Directory.GetFiles(root, "*.lnk", SearchOption.AllDirectories); }
                 catch { continue; }
@@ -4179,7 +4368,8 @@ namespace AntigravityProxyApp
                         string dl = display.ToLowerInvariant();
                         if (dl.Contains("uninstall") || dl.Contains("удалить") || dl.Contains("деинсталл") ||
                             dl.Contains("update") || dl.Contains("обновл") || dl.Contains("readme") ||
-                            dl.Contains("help") || dl.Contains("справка") || dl.Contains("license"))
+                            dl.Contains("help") || dl.Contains("справка") || dl.Contains("license") ||
+                            dl.Contains("zerog") || dl.Contains("antigravity proxy"))
                             continue;
 
                         string target = "";
@@ -4195,13 +4385,54 @@ namespace AntigravityProxyApp
                             }
                         }
 
-                        if (string.IsNullOrEmpty(target) || !target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) continue;
-                        if (!File.Exists(target)) continue;
-                        string tl = Path.GetFileName(target).ToLowerInvariant();
-                        if (tl.Contains("unins") || tl == "msiexec.exe" || tl == "cmd.exe" || tl == "powershell.exe") continue;
+                        addApp(display, target);
+                    }
+                    catch { }
+                }
+            }
 
-                        if (seen.Add(target))
-                            result.Add(new KeyValuePair<string, string>(display, target));
+            // 3. Installed Programs from Windows Uninstall Registry keys
+            string[] regPaths = {
+                @"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+                @"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+            };
+            RegistryKey[] hives = { Registry.CurrentUser, Registry.LocalMachine };
+            foreach (var hive in hives)
+            {
+                foreach (var rp in regPaths)
+                {
+                    try
+                    {
+                        using (var rk = hive.OpenSubKey(rp))
+                        {
+                            if (rk == null) continue;
+                            foreach (var subName in rk.GetSubKeyNames())
+                            {
+                                try
+                                {
+                                    using (var sk = rk.OpenSubKey(subName))
+                                    {
+                                        if (sk == null) continue;
+                                        string dName = (sk.GetValue("DisplayName") as string) ?? "";
+                                        string icon = (sk.GetValue("DisplayIcon") as string) ?? "";
+                                        if (string.IsNullOrEmpty(dName) || string.IsNullOrEmpty(icon)) continue;
+                                        string dl = dName.ToLowerInvariant();
+                                        if (dl.Contains("redistributable") || dl.Contains("runtime") || dl.Contains("sdk") ||
+                                            dl.Contains("driver") || dl.Contains("zerog") || dl.Contains("antigravity proxy"))
+                                            continue;
+
+                                        int comma = icon.IndexOf(',');
+                                        if (comma > 0) icon = icon.Substring(0, comma);
+                                        icon = icon.Trim().Trim('"');
+                                        if (icon.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            addApp(dName, icon);
+                                        }
+                                    }
+                                }
+                                catch { }
+                            }
+                        }
                     }
                     catch { }
                 }
@@ -5566,8 +5797,8 @@ namespace AntigravityProxyApp
 
         // Tab bar
         private UiCard tabBar;
-        private UiButton btnTabHome, btnTabApps, btnTabServices;
-        private Panel pnlHome, pnlApps, pnlServices, pnlSettings, pnlDebug;
+        private UiButton btnTabHome, btnTabApps, btnTabServices, btnTabKillSwitch;
+        private Panel pnlHome, pnlApps, pnlServices, pnlKillSwitch, pnlSettings, pnlDebug;
 
         // Tab 1: Any App Launcher
         private UiCard cardRunAny, cardSavedApps;
@@ -5584,24 +5815,29 @@ namespace AntigravityProxyApp
         private int _setCurrentIdx = 0;
         private int _setSubTab = 0;
         private bool _updatingSetCb = false;
-        private UiCard cardSetMenu, cardSetProfile, cardSetKsMain, cardSetKsApps, cardSetAppearance, cardSetOpts, cardSetData, cardSetAbout;
-        private Panel pnlSetProxies, pnlSetKillSwitch, pnlSetGeneral, pnlSetData, pnlSetSystem;
-        private UiButton btnSetNavProxies, btnSetNavKillSwitch, btnSetNavGeneral, btnSetNavData, btnSetNavAbout;
+        private UiCard cardSetMenu, cardSetProfile, cardSetAppearance, cardSetOpts, cardSetData, cardSetAbout;
+        private Panel pnlSetProxies, pnlSetGeneral, pnlSetData, pnlSetSystem;
+        private UiButton btnSetNavProxies, btnSetNavGeneral, btnSetNavData, btnSetNavAbout;
         private UiComboBox cbSetList, cbSetProto;
         private UiButton btnSetAdd, btnSetDel, btnSetImportUri, btnSetActive, btnSetTest, btnSetSave, btnSetCancel, btnSetDebug;
         private UiInput inSetName, inSetH, inSetPt, inSetU, inSetPw;
         private TextBox tbSetName, tbSetH, tbSetPt, tbSetU, tbSetPw;
 
-        // Embedded Settings — Kill Switch (Sub-tab 1)
+        // Tab 6: Kill Switch (Защита)
+        private UiCard cardSetKsMain, cardSetKsApps;
         private CheckBox chkKsEnabled, chkKsAllowLan, chkKsAutoFailover, chkKsStrictExit, chkKsBuiltIn, chkKsSavedApps;
         private UiComboBox cbKsMode, cbKsInterval;
         private UiStatusDot dotKsState;
-        private Label lblKsState, lblKsMode, lblKsInterval, lblKsAppsTitle;
-        private UiButton btnKsUnlock, btnKsAddApp, btnKsDelApp;
+        private Label lblKsState, lblKsMode, lblKsInterval, lblKsAppsTitle, lblKsAppsCount;
+        private UiButton btnKsUnlock, btnKsScanApps, btnKsAddApp, btnKsDelApp, btnKsApply;
+        private UiInput inKsAppSearch;
+        private TextBox tbKsAppSearch;
         private UiListBox lbKsExtraApps;
         private List<string> _ksExtraApps = new List<string>();
-        private List<bool> _ksListIsExtra = new List<bool>();
-        private List<string> _ksListExtraPath = new List<string>();
+        private List<string> _ksListPaths = new List<string>();
+        private List<bool> _ksListIsAuto = new List<bool>();
+        private List<KeyValuePair<string, string>> _ksInstalledApps = null;
+        private bool _ksScanningApps = false;
 
         // Embedded Settings — behavior, data & system fields
         private CheckBox chkSetAutoUpdate, chkSetAuthPac, chkSetAutostart;
@@ -5832,12 +6068,14 @@ namespace AntigravityProxyApp
             btnTabHome = new UiButton { Text = "Главная", Location = new Point(10, 74), Size = new Size(168, 34), Radius = 8, BorderWidth = 0 };
             btnTabApps = new UiButton { Text = "Приложения", Location = new Point(10, 112), Size = new Size(168, 34), Radius = 8, BorderWidth = 0 };
             btnTabServices = new UiButton { Text = "Сервисы", Location = new Point(10, 150), Size = new Size(168, 34), Radius = 8, BorderWidth = 0 };
-            railDivider = new Panel { Location = new Point(16, 198), Size = new Size(156, 1) };
-            btnSettings = new UiButton { Text = "Настройки", Location = new Point(10, 210), Size = new Size(168, 34), Radius = 8, BorderWidth = 0 };
+            btnTabKillSwitch = new UiButton { Text = "Защита", Location = new Point(10, 188), Size = new Size(168, 34), Radius = 8, BorderWidth = 0 };
+            railDivider = new Panel { Location = new Point(16, 234), Size = new Size(156, 1) };
+            btnSettings = new UiButton { Text = "Настройки", Location = new Point(10, 246), Size = new Size(168, 34), Radius = 8, BorderWidth = 0 };
 
             pnlRail.Controls.Add(btnTabHome);
             pnlRail.Controls.Add(btnTabApps);
             pnlRail.Controls.Add(btnTabServices);
+            pnlRail.Controls.Add(btnTabKillSwitch);
             pnlRail.Controls.Add(railDivider);
             pnlRail.Controls.Add(btnSettings);
 
@@ -5899,12 +6137,14 @@ namespace AntigravityProxyApp
             pnlHome = new Panel { Location = new Point(192, 54), Size = new Size(540, 482), AutoScroll = false };
             pnlApps = new Panel { Location = new Point(192, 54), Size = new Size(540, 482), Visible = false };
             pnlServices = new Panel { Location = new Point(192, 54), Size = new Size(540, 482), Visible = false };
+            pnlKillSwitch = new Panel { Location = new Point(192, 54), Size = new Size(540, 482), Visible = false };
             pnlSettings = new Panel { Location = new Point(192, 54), Size = new Size(540, 482), Visible = false };
             pnlDebug = new Panel { Location = new Point(192, 54), Size = new Size(540, 482), Visible = false };
             pnlCustomize = new Panel { Location = new Point(192, 54), Size = new Size(540, 482), Visible = false };
             Controls.Add(pnlHome);
             Controls.Add(pnlApps);
             Controls.Add(pnlServices);
+            Controls.Add(pnlKillSwitch);
             Controls.Add(pnlSettings);
             Controls.Add(pnlDebug);
             Controls.Add(pnlCustomize);
@@ -5912,6 +6152,7 @@ namespace AntigravityProxyApp
             BuildHomeTab();
             BuildAppsTab();
             BuildServicesTab();
+            BuildKillSwitchTab();
             BuildSettingsTab();
             BuildDebugTab();
             BuildCustomizeTab();
@@ -6158,37 +6399,175 @@ namespace AntigravityProxyApp
             pnlServices.Controls.Add(btnSrvRefresh);
         }
 
+        private void BuildKillSwitchTab()
+        {
+            cardSetKsMain = new UiCard
+            {
+                Location = new Point(18, 4),
+                Size = new Size(504, 174),
+                Radius = 10,
+                DividersY = new[] { 56 }
+            };
+            pnlKillSwitch.Controls.Add(cardSetKsMain);
+
+            chkKsEnabled = new CheckBox
+            {
+                Text = "Включить Fail-Closed Kill Switch",
+                Location = new Point(16, 10),
+                Size = new Size(320, 22),
+                Font = UiFonts.Semibold925
+            };
+            dotKsState = new UiStatusDot { Location = new Point(18, 37), Size = new Size(10, 10) };
+            lblKsState = new Label
+            {
+                Text = "Отключён",
+                Location = new Point(34, 33),
+                Size = new Size(310, 18),
+                Font = new Font("Segoe UI", 8.25f)
+            };
+            btnKsUnlock = new UiButton
+            {
+                Text = "Разблокировать",
+                Location = new Point(354, 13),
+                Size = new Size(134, 30),
+                Radius = 7
+            };
+
+            lblKsMode = new Label { Text = "Режим блокировки", Location = new Point(16, 63), Size = new Size(200, 16), Font = new Font("Segoe UI", 8.25f) };
+            cbKsMode = new UiComboBox { Location = new Point(16, 81), Size = new Size(330, 28), Font = new Font("Segoe UI", 9f) };
+            cbKsMode.Items.Add("Выбранные приложения");
+            cbKsMode.Items.Add("Вся система (только при TUN)");
+            cbKsMode.Items.Add("Вся система (всегда, строго)");
+
+            lblKsInterval = new Label { Text = "Проверка (сек)", Location = new Point(358, 63), Size = new Size(130, 16), Font = new Font("Segoe UI", 8.25f) };
+            cbKsInterval = new UiComboBox { Location = new Point(358, 81), Size = new Size(130, 28), Font = new Font("Segoe UI", 9f) };
+            cbKsInterval.Items.Add("5");
+            cbKsInterval.Items.Add("10");
+            cbKsInterval.Items.Add("15");
+            cbKsInterval.Items.Add("30");
+            cbKsInterval.Items.Add("60");
+
+            chkKsAllowLan = new CheckBox
+            {
+                Text = "Разрешить локальную сеть (LAN)",
+                Location = new Point(16, 118),
+                Size = new Size(236, 20),
+                Font = UiFonts.Regular85
+            };
+            chkKsAutoFailover = new CheckBox
+            {
+                Text = "Автопереключение профиля",
+                Location = new Point(256, 118),
+                Size = new Size(232, 20),
+                Font = UiFonts.Regular85
+            };
+            chkKsStrictExit = new CheckBox
+            {
+                Text = "Строгий режим (держать блокировку после закрытия ZeroG)",
+                Location = new Point(16, 144),
+                Size = new Size(472, 20),
+                Font = UiFonts.Regular85
+            };
+
+            cardSetKsMain.Controls.Add(chkKsEnabled);
+            cardSetKsMain.Controls.Add(dotKsState);
+            cardSetKsMain.Controls.Add(lblKsState);
+            cardSetKsMain.Controls.Add(btnKsUnlock);
+            cardSetKsMain.Controls.Add(lblKsMode);
+            cardSetKsMain.Controls.Add(cbKsMode);
+            cardSetKsMain.Controls.Add(lblKsInterval);
+            cardSetKsMain.Controls.Add(cbKsInterval);
+            cardSetKsMain.Controls.Add(chkKsAllowLan);
+            cardSetKsMain.Controls.Add(chkKsAutoFailover);
+            cardSetKsMain.Controls.Add(chkKsStrictExit);
+
+            cardSetKsApps = new UiCard { Location = new Point(18, 188), Size = new Size(504, 236), Radius = 10 };
+            pnlKillSwitch.Controls.Add(cardSetKsApps);
+
+            lblKsAppsTitle = new Label
+            {
+                Text = "Приложения под защитой",
+                Location = new Point(16, 10),
+                Size = new Size(224, 18),
+                Font = UiFonts.Semibold925
+            };
+            btnKsScanApps = new UiButton { Text = "Найти", Location = new Point(244, 7), Size = new Size(82, 24), Radius = 7, Font = new Font("Segoe UI", 8f) };
+            btnKsAddApp = new UiButton { Text = "+ Файл", Location = new Point(332, 7), Size = new Size(78, 24), Radius = 7, Font = new Font("Segoe UI", 8f) };
+            btnKsDelApp = new UiButton { Text = "Снять", Location = new Point(416, 7), Size = new Size(72, 24), Radius = 7, Font = new Font("Segoe UI", 8f) };
+
+            inKsAppSearch = new UiInput { Location = new Point(16, 36), Size = new Size(252, 26) };
+            tbKsAppSearch = inKsAppSearch.Inner;
+            chkKsBuiltIn = new CheckBox
+            {
+                Text = "Авто: Antigravity / Codex",
+                Location = new Point(278, 39),
+                Size = new Size(210, 20),
+                Font = UiFonts.Regular85
+            };
+            chkKsSavedApps = new CheckBox { Text = "", Location = new Point(-200, -200), Size = new Size(10, 10), Visible = false };
+
+            lbKsExtraApps = new UiListBox
+            {
+                Location = new Point(16, 68),
+                Size = new Size(472, 156),
+                ItemHeight = 36
+            };
+
+            cardSetKsApps.Controls.Add(lblKsAppsTitle);
+            cardSetKsApps.Controls.Add(btnKsScanApps);
+            cardSetKsApps.Controls.Add(btnKsAddApp);
+            cardSetKsApps.Controls.Add(btnKsDelApp);
+            cardSetKsApps.Controls.Add(inKsAppSearch);
+            cardSetKsApps.Controls.Add(chkKsBuiltIn);
+            cardSetKsApps.Controls.Add(chkKsSavedApps);
+            cardSetKsApps.Controls.Add(lbKsExtraApps);
+
+            btnKsApply = new UiButton
+            {
+                Text = "Применить защиту",
+                Location = new Point(18, 434),
+                Size = new Size(196, 36),
+                Radius = 7,
+                Font = UiFonts.Semibold925
+            };
+            lblKsAppsCount = new Label
+            {
+                Text = "",
+                Location = new Point(226, 442),
+                Size = new Size(296, 20),
+                Font = UiFonts.Regular85,
+                TextAlign = ContentAlignment.MiddleRight
+            };
+            pnlKillSwitch.Controls.Add(btnKsApply);
+            pnlKillSwitch.Controls.Add(lblKsAppsCount);
+        }
+
         private void BuildSettingsTab()
         {
-            // Sub-navigation segmented menu (5 tabs)
+            // Sub-navigation segmented menu (4 tabs)
             cardSetMenu = new UiCard { Location = new Point(18, 4), Size = new Size(504, 38), Radius = 9 };
             pnlSettings.Controls.Add(cardSetMenu);
 
-            btnSetNavProxies = new UiButton { Text = "Прокси", Location = new Point(4, 4), Size = new Size(96, 30), Radius = 7, Font = UiFonts.Semibold9 };
-            btnSetNavKillSwitch = new UiButton { Text = "Защита", Location = new Point(104, 4), Size = new Size(96, 30), Radius = 7, Font = UiFonts.Semibold9 };
-            btnSetNavGeneral = new UiButton { Text = "Общие", Location = new Point(204, 4), Size = new Size(96, 30), Radius = 7, Font = UiFonts.Semibold9 };
-            btnSetNavData = new UiButton { Text = "Данные", Location = new Point(304, 4), Size = new Size(96, 30), Radius = 7, Font = UiFonts.Semibold9 };
-            btnSetNavAbout = new UiButton { Text = "Система", Location = new Point(404, 4), Size = new Size(96, 30), Radius = 7, Font = UiFonts.Semibold9 };
+            btnSetNavProxies = new UiButton { Text = "Прокси", Location = new Point(4, 4), Size = new Size(121, 30), Radius = 7, Font = UiFonts.Semibold9 };
+            btnSetNavGeneral = new UiButton { Text = "Общие", Location = new Point(129, 4), Size = new Size(121, 30), Radius = 7, Font = UiFonts.Semibold9 };
+            btnSetNavData = new UiButton { Text = "Данные", Location = new Point(254, 4), Size = new Size(121, 30), Radius = 7, Font = UiFonts.Semibold9 };
+            btnSetNavAbout = new UiButton { Text = "Система", Location = new Point(379, 4), Size = new Size(121, 30), Radius = 7, Font = UiFonts.Semibold9 };
             cardSetMenu.Controls.Add(btnSetNavProxies);
-            cardSetMenu.Controls.Add(btnSetNavKillSwitch);
             cardSetMenu.Controls.Add(btnSetNavGeneral);
             cardSetMenu.Controls.Add(btnSetNavData);
             cardSetMenu.Controls.Add(btnSetNavAbout);
 
             btnSetNavProxies.Click += (s, e) => SwitchSettingsSubTab(0);
-            btnSetNavKillSwitch.Click += (s, e) => SwitchSettingsSubTab(1);
-            btnSetNavGeneral.Click += (s, e) => SwitchSettingsSubTab(2);
-            btnSetNavData.Click += (s, e) => SwitchSettingsSubTab(3);
-            btnSetNavAbout.Click += (s, e) => SwitchSettingsSubTab(4);
+            btnSetNavGeneral.Click += (s, e) => SwitchSettingsSubTab(1);
+            btnSetNavData.Click += (s, e) => SwitchSettingsSubTab(2);
+            btnSetNavAbout.Click += (s, e) => SwitchSettingsSubTab(3);
 
             // Sub-panels
             pnlSetProxies = new Panel { Location = new Point(0, 52), Size = new Size(540, 370), Visible = true };
-            pnlSetKillSwitch = new Panel { Location = new Point(0, 52), Size = new Size(540, 370), Visible = false };
             pnlSetGeneral = new Panel { Location = new Point(0, 52), Size = new Size(540, 370), Visible = false };
             pnlSetData = new Panel { Location = new Point(0, 52), Size = new Size(540, 370), Visible = false };
             pnlSetSystem = new Panel { Location = new Point(0, 52), Size = new Size(540, 370), Visible = false };
             pnlSettings.Controls.Add(pnlSetProxies);
-            pnlSettings.Controls.Add(pnlSetKillSwitch);
             pnlSettings.Controls.Add(pnlSetGeneral);
             pnlSettings.Controls.Add(pnlSetData);
             pnlSettings.Controls.Add(pnlSetSystem);
@@ -6274,130 +6653,7 @@ namespace AntigravityProxyApp
             };
             cardSetProfile.Controls.Add(lblSetNote);
 
-            // === 1. ЗАЩИТА (KILL SWITCH) ===
-            cardSetKsMain = new UiCard
-            {
-                Location = new Point(18, 4),
-                Size = new Size(504, 174),
-                Radius = 10,
-                DividersY = new[] { 56 }
-            };
-            pnlSetKillSwitch.Controls.Add(cardSetKsMain);
-
-            chkKsEnabled = new CheckBox
-            {
-                Text = "Включить Fail-Closed Kill Switch",
-                Location = new Point(16, 10),
-                Size = new Size(320, 22),
-                Font = UiFonts.Semibold925
-            };
-            dotKsState = new UiStatusDot { Location = new Point(18, 37), Size = new Size(10, 10) };
-            lblKsState = new Label
-            {
-                Text = "Отключён",
-                Location = new Point(34, 33),
-                Size = new Size(310, 18),
-                Font = new Font("Segoe UI", 8.25f)
-            };
-            btnKsUnlock = new UiButton
-            {
-                Text = "Разблокировать",
-                Location = new Point(354, 13),
-                Size = new Size(134, 30),
-                Radius = 7
-            };
-
-            lblKsMode = new Label { Text = "Режим блокировки", Location = new Point(16, 63), Size = new Size(200, 16), Font = new Font("Segoe UI", 8.25f) };
-            cbKsMode = new UiComboBox { Location = new Point(16, 81), Size = new Size(330, 28), Font = new Font("Segoe UI", 9f) };
-            cbKsMode.Items.Add("Выбранные приложения");
-            cbKsMode.Items.Add("Вся система (только при TUN)");
-            cbKsMode.Items.Add("Вся система (всегда, строго)");
-
-            lblKsInterval = new Label { Text = "Проверка (сек)", Location = new Point(358, 63), Size = new Size(130, 16), Font = new Font("Segoe UI", 8.25f) };
-            cbKsInterval = new UiComboBox { Location = new Point(358, 81), Size = new Size(130, 28), Font = new Font("Segoe UI", 9f) };
-            cbKsInterval.Items.Add("5");
-            cbKsInterval.Items.Add("10");
-            cbKsInterval.Items.Add("15");
-            cbKsInterval.Items.Add("30");
-            cbKsInterval.Items.Add("60");
-
-            chkKsAllowLan = new CheckBox
-            {
-                Text = "Разрешить локальную сеть (LAN)",
-                Location = new Point(16, 118),
-                Size = new Size(236, 20),
-                Font = UiFonts.Regular85
-            };
-            chkKsAutoFailover = new CheckBox
-            {
-                Text = "Автопереключение профиля",
-                Location = new Point(256, 118),
-                Size = new Size(232, 20),
-                Font = UiFonts.Regular85
-            };
-            chkKsStrictExit = new CheckBox
-            {
-                Text = "Строгий режим (держать блокировку после закрытия ZeroG)",
-                Location = new Point(16, 144),
-                Size = new Size(472, 20),
-                Font = UiFonts.Regular85
-            };
-
-            cardSetKsMain.Controls.Add(chkKsEnabled);
-            cardSetKsMain.Controls.Add(dotKsState);
-            cardSetKsMain.Controls.Add(lblKsState);
-            cardSetKsMain.Controls.Add(btnKsUnlock);
-            cardSetKsMain.Controls.Add(lblKsMode);
-            cardSetKsMain.Controls.Add(cbKsMode);
-            cardSetKsMain.Controls.Add(lblKsInterval);
-            cardSetKsMain.Controls.Add(cbKsInterval);
-            cardSetKsMain.Controls.Add(chkKsAllowLan);
-            cardSetKsMain.Controls.Add(chkKsAutoFailover);
-            cardSetKsMain.Controls.Add(chkKsStrictExit);
-
-            cardSetKsApps = new UiCard { Location = new Point(18, 188), Size = new Size(504, 178), Radius = 10 };
-            pnlSetKillSwitch.Controls.Add(cardSetKsApps);
-
-            lblKsAppsTitle = new Label
-            {
-                Text = "Защищаемые приложения (режим приложений)",
-                Location = new Point(16, 10),
-                Size = new Size(304, 18),
-                Font = UiFonts.Semibold925
-            };
-            btnKsAddApp = new UiButton { Text = "+ Файл", Location = new Point(326, 7), Size = new Size(78, 24), Radius = 7, Font = new Font("Segoe UI", 8f) };
-            btnKsDelApp = new UiButton { Text = "Удалить", Location = new Point(410, 7), Size = new Size(78, 24), Radius = 7, Font = new Font("Segoe UI", 8f) };
-
-            chkKsBuiltIn = new CheckBox
-            {
-                Text = "Antigravity, Codex, OpenCode",
-                Location = new Point(16, 35),
-                Size = new Size(236, 20),
-                Font = UiFonts.Regular85
-            };
-            chkKsSavedApps = new CheckBox
-            {
-                Text = "Все сохранённые приложения",
-                Location = new Point(256, 35),
-                Size = new Size(232, 20),
-                Font = UiFonts.Regular85
-            };
-
-            lbKsExtraApps = new UiListBox
-            {
-                Location = new Point(16, 62),
-                Size = new Size(472, 104),
-                ItemHeight = 36
-            };
-
-            cardSetKsApps.Controls.Add(lblKsAppsTitle);
-            cardSetKsApps.Controls.Add(btnKsAddApp);
-            cardSetKsApps.Controls.Add(btnKsDelApp);
-            cardSetKsApps.Controls.Add(chkKsBuiltIn);
-            cardSetKsApps.Controls.Add(chkKsSavedApps);
-            cardSetKsApps.Controls.Add(lbKsExtraApps);
-
-            // === 2. ОБЩИЕ ===
+            // === 1. ОБЩИЕ ===
             cardSetAppearance = new UiCard { Location = new Point(18, 4), Size = new Size(504, 68), Radius = 10 };
             pnlSetGeneral.Controls.Add(cardSetAppearance);
 
@@ -6582,17 +6838,16 @@ namespace AntigravityProxyApp
         {
             _setSubTab = subTab;
             pnlSetProxies.Visible = (subTab == 0);
-            pnlSetKillSwitch.Visible = (subTab == 1);
-            pnlSetGeneral.Visible = (subTab == 2);
-            pnlSetData.Visible = (subTab == 3);
-            pnlSetSystem.Visible = (subTab == 4);
-            if (btnSetSave != null) btnSetSave.Visible = (subTab == 0 || subTab == 1 || subTab == 2);
+            pnlSetGeneral.Visible = (subTab == 1);
+            pnlSetData.Visible = (subTab == 2);
+            pnlSetSystem.Visible = (subTab == 3);
+            if (btnSetSave != null) btnSetSave.Visible = (subTab == 0 || subTab == 1);
             StyleSettingsSubTabs();
         }
 
         private void StyleSettingsSubTabs()
         {
-            UiButton[] nav = { btnSetNavProxies, btnSetNavKillSwitch, btnSetNavGeneral, btnSetNavData, btnSetNavAbout };
+            UiButton[] nav = { btnSetNavProxies, btnSetNavGeneral, btnSetNavData, btnSetNavAbout };
             for (int i = 0; i < nav.Length; i++)
             {
                 if (nav[i] == null) continue;
@@ -6643,6 +6898,10 @@ namespace AntigravityProxyApp
                 BorderStyle = BorderStyle.FixedSingle,
                 Font = new Font("Consolas", 8.25f),
                 Text = ""
+            };
+            tbDbgReport.MouseWheel += (s, e) =>
+            {
+                SendMessage(tbDbgReport.Handle, 0x00B6, 0, (e.Delta > 0 ? -3 : 3));
             };
             pnlDebug.Controls.Add(tbDbgReport);
 
@@ -6825,6 +7084,7 @@ namespace AntigravityProxyApp
             btnTabHome.Click += (s, e) => SwitchTab(0);
             btnTabApps.Click += (s, e) => SwitchTab(1);
             btnTabServices.Click += (s, e) => SwitchTab(2);
+            btnTabKillSwitch.Click += (s, e) => SwitchTab(6);
 
             btnTheme.Click += (s, e) =>
             {
@@ -7160,22 +7420,7 @@ namespace AntigravityProxyApp
                 _settings.activeProxyIndex = _setActiveIdx;
                 _settings.autoCheckUpdates = chkSetAutoUpdate.Checked;
                 _settings.authBrowserProxy = chkSetAuthPac.Checked;
-                SaveKillSwitchFieldsIntoSettings();
                 AppCore.SaveSettings(_settings);
-
-                if (_settings.killSwitch != null && _settings.killSwitch.enabled && !AppCore.IsRunAsAdmin())
-                {
-                    var dr = MessageBox.Show(
-                        "Для управления правилами Windows Firewall (Kill Switch) требуются права администратора.\r\n\r\nПерезапустить ZeroG от имени администратора и применить защиту?",
-                        "ZeroG Kill Switch",
-                        MessageBoxButtons.YesNo,
-                        MessageBoxIcon.Question);
-                    if (dr == DialogResult.Yes)
-                    {
-                        ElevateAndRestart("--apply-ks");
-                        return;
-                    }
-                }
 
                 _settings = AppCore.LoadSettings();
                 RefreshProxyComboBox();
@@ -7191,22 +7436,54 @@ namespace AntigravityProxyApp
                     {
                         EnsureActiveProxySynced();
                         PacServer.SyncState(_settings.authBrowserProxy != false);
-                        if (_settings.killSwitch != null && _settings.killSwitch.enabled)
-                        {
-                            if (AppCore.IsRunAsAdmin())
-                                KillSwitchManager.Apply(_settings, GetActiveProxy(), AppCore.TunEnabled && AppCore.TestTunActive(), false);
-                        }
-                        else if (AppCore.IsRunAsAdmin())
-                        {
-                            KillSwitchManager.Disarm();
-                        }
                     });
                     UpdateStatusAsync();
                 }
-                InitKillSwitchTimer();
-                UpdateKillSwitchUI();
                 UpdatePatch();
                 if (_activeTab == 2) RefreshServicesAsync();
+            };
+
+            btnKsApply.Click += async (s, e) =>
+            {
+                SaveKillSwitchFieldsIntoSettings();
+                AppCore.SaveSettings(_settings);
+
+                var ks = _settings.killSwitch;
+                if (ks != null && ks.enabled && !AppCore.IsRunAsAdmin())
+                {
+                    var dr = MessageBox.Show(
+                        "Для управления правилами Windows Firewall (Kill Switch) требуются права администратора.\r\n\r\nПерезапустить ZeroG от имени администратора и применить защиту?",
+                        "ZeroG Kill Switch",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Question);
+                    if (dr == DialogResult.Yes)
+                    {
+                        ElevateAndRestart("--apply-ks");
+                    }
+                    return;
+                }
+
+                btnKsApply.Enabled = false;
+                btnKsApply.Text = "Применение…";
+                bool ok = await Task.Run(() =>
+                {
+                    if (ks != null && ks.enabled)
+                        return KillSwitchManager.Apply(_settings, GetActiveProxy(), AppCore.TunEnabled && AppCore.TestTunActive(), false);
+                    return KillSwitchManager.Disarm();
+                });
+                btnKsApply.Enabled = true;
+                btnKsApply.Text = "Применить защиту";
+
+                InitKillSwitchTimer();
+                UpdateKillSwitchUI();
+                UpdateStatusAsync();
+                if (_activeTab == 2) RefreshServicesAsync();
+
+                if (!ok && !string.IsNullOrEmpty(KillSwitchManager.LastError))
+                {
+                    MessageBox.Show("Не удалось применить Kill Switch:\r\n" + KillSwitchManager.LastError,
+                        "ZeroG Kill Switch", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
             };
 
             btnKsUnlock.Click += async (s, e) => await UnlockKillSwitchAction();
@@ -7217,14 +7494,57 @@ namespace AntigravityProxyApp
             {
                 if (!_ksSettingLoad) RefreshKillSwitchAppsList();
             };
-            chkKsSavedApps.CheckedChanged += (s, e) =>
+            cbKsMode.SelectedIndexChanged += (s, e) =>
             {
                 if (!_ksSettingLoad) RefreshKillSwitchAppsList();
+            };
+            tbKsAppSearch.TextChanged += (s, e) =>
+            {
+                if (!_ksSettingLoad) RefreshKillSwitchAppsList();
+            };
+            btnKsScanApps.Click += async (s, e) =>
+            {
+                _ksInstalledApps = null;
+                await EnsureKsInstalledAppsLoadedAsync();
+            };
+            Action toggleSelectedKsApp = () =>
+            {
+                int idx = lbKsExtraApps.SelectedIndex;
+                if (idx < 0 || idx >= _ksListPaths.Count) return;
+                if (_ksListIsAuto[idx]) return;
+                string path = _ksListPaths[idx];
+                int existingIdx = -1;
+                for (int k = 0; k < _ksExtraApps.Count; k++)
+                {
+                    if (string.Equals(_ksExtraApps[k], path, StringComparison.OrdinalIgnoreCase)) { existingIdx = k; break; }
+                }
+                if (existingIdx >= 0) _ksExtraApps.RemoveAt(existingIdx);
+                else _ksExtraApps.Add(path);
+
+                int top = lbKsExtraApps.TopIndex;
+                RefreshKillSwitchAppsList();
+                if (idx < lbKsExtraApps.Items.Count) lbKsExtraApps.SelectedIndex = idx;
+                lbKsExtraApps.TopIndex = Math.Min(top, Math.Max(0, lbKsExtraApps.Items.Count - 1));
             };
             lbKsExtraApps.SelectedIndexChanged += (s, e) =>
             {
                 int idx = lbKsExtraApps.SelectedIndex;
-                btnKsDelApp.Enabled = (idx >= 0 && idx < _ksListIsExtra.Count && _ksListIsExtra[idx]);
+                bool canUncheck = false;
+                if (idx >= 0 && idx < _ksListPaths.Count && !_ksListIsAuto[idx])
+                {
+                    foreach (var p in _ksExtraApps)
+                        if (string.Equals(p, _ksListPaths[idx], StringComparison.OrdinalIgnoreCase)) { canUncheck = true; break; }
+                }
+                btnKsDelApp.Enabled = canUncheck;
+            };
+            lbKsExtraApps.MouseClick += (s, e) =>
+            {
+                if (e.X <= 38) toggleSelectedKsApp();
+            };
+            lbKsExtraApps.DoubleClick += (s, e) => toggleSelectedKsApp();
+            lbKsExtraApps.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Space) { toggleSelectedKsApp(); e.Handled = true; }
             };
             btnKsAddApp.Click += (s, e) =>
             {
@@ -7248,8 +7568,8 @@ namespace AntigravityProxyApp
             btnKsDelApp.Click += (s, e) =>
             {
                 int idx = lbKsExtraApps.SelectedIndex;
-                if (idx < 0 || idx >= _ksListIsExtra.Count || !_ksListIsExtra[idx]) return;
-                string rem = _ksListExtraPath[idx];
+                if (idx < 0 || idx >= _ksListPaths.Count || _ksListIsAuto[idx]) return;
+                string rem = _ksListPaths[idx];
                 _ksExtraApps.RemoveAll(x => string.Equals(x, rem, StringComparison.OrdinalIgnoreCase));
                 RefreshKillSwitchAppsList();
             };
@@ -8354,6 +8674,29 @@ namespace AntigravityProxyApp
             ks.extraApps = new List<string>(_ksExtraApps);
         }
 
+        private async Task EnsureKsInstalledAppsLoadedAsync()
+        {
+            if (_ksInstalledApps != null || _ksScanningApps) return;
+            _ksScanningApps = true;
+            if (btnKsScanApps != null) { btnKsScanApps.Enabled = false; btnKsScanApps.Text = "Поиск…"; }
+            if (lblKsAppsCount != null) lblKsAppsCount.Text = "Поиск установленных программ…";
+            try
+            {
+                var found = await Task.Run(() => AppCore.ScanInstalledPrograms());
+                _ksInstalledApps = found ?? new List<KeyValuePair<string, string>>();
+            }
+            catch
+            {
+                _ksInstalledApps = new List<KeyValuePair<string, string>>();
+            }
+            finally
+            {
+                _ksScanningApps = false;
+                if (btnKsScanApps != null) { btnKsScanApps.Enabled = true; btnKsScanApps.Text = "Найти"; }
+                RefreshKillSwitchAppsList();
+            }
+        }
+
         private void RefreshKillSwitchAppsList()
         {
             if (lbKsExtraApps == null) return;
@@ -8363,34 +8706,93 @@ namespace AntigravityProxyApp
                 killSwitch = new KillSwitchSettings
                 {
                     protectBuiltInApps = chkKsBuiltIn.Checked,
-                    protectSavedApps = chkKsSavedApps.Checked,
+                    protectSavedApps = false,
                     extraApps = new List<string>()
                 }
             };
             var autoApps = KillSwitchManager.ResolveProtectedApps(tempSettings);
+            var selectedSet = new HashSet<string>(_ksExtraApps, StringComparer.OrdinalIgnoreCase);
 
-            lbKsExtraApps.Items.Clear();
-            _ksListIsExtra.Clear();
-            _ksListExtraPath.Clear();
+            var candidates = new List<KeyValuePair<string, string>>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var p in _ksExtraApps)
             {
-                if (string.IsNullOrEmpty(p)) continue;
-                lbKsExtraApps.Items.Add(string.Format("[Добавлено] {0}\n{1}", Path.GetFileName(p), p));
-                _ksListIsExtra.Add(true);
-                _ksListExtraPath.Add(p);
+                if (!string.IsNullOrEmpty(p) && seen.Add(p))
+                    candidates.Add(new KeyValuePair<string, string>(Path.GetFileNameWithoutExtension(p), p));
             }
+            if (_settings.customApps != null)
+            {
+                foreach (var ca in _settings.customApps)
+                {
+                    if (ca != null && !string.IsNullOrEmpty(ca.path) && ca.path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(ca.path))
+                    {
+                        if (seen.Add(ca.path))
+                            candidates.Add(new KeyValuePair<string, string>(string.IsNullOrEmpty(ca.name) ? Path.GetFileNameWithoutExtension(ca.path) : ca.name, ca.path));
+                    }
+                }
+            }
+            if (_ksInstalledApps != null)
+            {
+                foreach (var ia in _ksInstalledApps)
+                {
+                    if (seen.Add(ia.Value))
+                        candidates.Add(ia);
+                }
+            }
+
+            string q = (tbKsAppSearch != null ? tbKsAppSearch.Text : "").Trim().ToLowerInvariant();
+            lbKsExtraApps.BeginUpdate();
+            lbKsExtraApps.Items.Clear();
+            _ksListPaths.Clear();
+            _ksListIsAuto.Clear();
+
+            // 1. Auto built-in items first (Antigravity + language_server + Codex + OpenCode)
             foreach (var a in autoApps)
             {
-                bool dup = false;
-                foreach (var ex in _ksExtraApps)
-                    if (string.Equals(ex, a, StringComparison.OrdinalIgnoreCase)) { dup = true; break; }
-                if (dup) continue;
-                lbKsExtraApps.Items.Add(string.Format("[Авто] {0}\n{1}", Path.GetFileName(a), a));
-                _ksListIsExtra.Add(false);
-                _ksListExtraPath.Add(a);
+                string name = Path.GetFileNameWithoutExtension(a);
+                if (q.Length > 0 && !name.ToLowerInvariant().Contains(q) && !a.ToLowerInvariant().Contains(q)) continue;
+                lbKsExtraApps.Items.Add(string.Format("[А] {0} (авто)\n{1}", name, a));
+                _ksListPaths.Add(a);
+                _ksListIsAuto.Add(true);
             }
+
+            // 2. Checked user apps next
+            foreach (var c in candidates)
+            {
+                if (!selectedSet.Contains(c.Value)) continue;
+                bool isAuto = false;
+                foreach (var a in autoApps) if (string.Equals(a, c.Value, StringComparison.OrdinalIgnoreCase)) { isAuto = true; break; }
+                if (isAuto) continue;
+                if (q.Length > 0 && !c.Key.ToLowerInvariant().Contains(q) && !c.Value.ToLowerInvariant().Contains(q)) continue;
+                lbKsExtraApps.Items.Add(string.Format("[+] {0}\n{1}", c.Key, c.Value));
+                _ksListPaths.Add(c.Value);
+                _ksListIsAuto.Add(false);
+            }
+
+            // 3. Unchecked discovered / saved apps below
+            foreach (var c in candidates)
+            {
+                if (selectedSet.Contains(c.Value)) continue;
+                bool isAuto = false;
+                foreach (var a in autoApps) if (string.Equals(a, c.Value, StringComparison.OrdinalIgnoreCase)) { isAuto = true; break; }
+                if (isAuto) continue;
+                if (q.Length > 0 && !c.Key.ToLowerInvariant().Contains(q) && !c.Value.ToLowerInvariant().Contains(q)) continue;
+                lbKsExtraApps.Items.Add(string.Format("[ ] {0}\n{1}", c.Key, c.Value));
+                _ksListPaths.Add(c.Value);
+                _ksListIsAuto.Add(false);
+            }
+
+            lbKsExtraApps.EndUpdate();
             btnKsDelApp.Enabled = false;
+
+            if (lblKsAppsCount != null)
+            {
+                bool isAppsMode = (cbKsMode == null || cbKsMode.SelectedIndex == 0);
+                lblKsAppsCount.Text = isAppsMode
+                    ? string.Format("Выбрано: {0}  ·  Авто: {1}  ·  Найдено: {2}", _ksExtraApps.Count, autoApps.Count, _ksInstalledApps != null ? _ksInstalledApps.Count : 0)
+                    : "В системном режиме блокируется весь трафик ПК";
+            }
         }
 
         private void SaveSettingsFields()
@@ -8486,17 +8888,30 @@ namespace AntigravityProxyApp
             pnlSettings.Visible = (tabIndex == 3);
             pnlDebug.Visible = (tabIndex == 4);
             pnlCustomize.Visible = (tabIndex == 5);
+            pnlKillSwitch.Visible = (tabIndex == 6);
             StyleTabs();
             if (tabIndex == 2) RefreshServicesAsync();
+            if (tabIndex == 6)
+            {
+                LoadKillSwitchPanel();
+                var _ = EnsureKsInstalledAppsLoadedAsync();
+            }
         }
 
         private void StyleTabs()
         {
-            UiButton[] navItems = { btnTabHome, btnTabApps, btnTabServices, btnSettings };
+            UiButton[] navItems = { btnTabHome, btnTabApps, btnTabServices, btnTabKillSwitch, btnSettings };
+            bool[] activeMap = {
+                (_activeTab == 0 || _activeTab == 5),
+                (_activeTab == 1),
+                (_activeTab == 2),
+                (_activeTab == 6),
+                (_activeTab == 3 || _activeTab == 4)
+            };
             for (int i = 0; i < navItems.Length; i++)
             {
                 if (navItems[i] == null) continue;
-                bool active = (i == _activeTab) || (i == 0 && _activeTab == 5) || (i == 3 && _activeTab == 4);
+                bool active = activeMap[i];
                 if (active)
                 {
                     navItems[i].Fill = _p.card;
@@ -8562,8 +8977,8 @@ namespace AntigravityProxyApp
             pnlApps.BackColor = _p.bg;
             pnlServices.BackColor = _p.bg;
             pnlSettings.BackColor = _p.bg;
+            pnlKillSwitch.BackColor = _p.bg;
             pnlSetProxies.BackColor = _p.bg;
-            pnlSetKillSwitch.BackColor = _p.bg;
             pnlSetGeneral.BackColor = _p.bg;
             pnlSetData.BackColor = _p.bg;
             pnlSetSystem.BackColor = _p.bg;
@@ -8584,7 +8999,7 @@ namespace AntigravityProxyApp
             Label[] inkLabels = { lblTitle, lblStatus, lblLaunchTitle, lblRunTitle, lblSavedTitle, lblSrvHttp, lblSrvSocks, lblSrvSys, lblSrvPac, lblSrvPatch, lblSrvTun, lblSrvKs, lblSrvProcsTitle, lblSetTitle, lblSetOptsTitle, lblSetThemeTitle, lblSetExpTitle, lblSetImpTitle, lblSetAppTitle, lblSetDbgTitle, lblKsAppsTitle, lblDbgTitle, lblCustTitle };
             foreach (var l in inkLabels) { l.ForeColor = _p.ink; l.BackColor = Color.Transparent; }
 
-            Label[] mutedLabels = { lblHeaderStatus, lblDetail, lblNodeMeta, lblPatch, lblApp, lblRunPath, lblRunArgs, lblRunFeedback, lblSrvHttpVal, lblSrvSocksVal, lblSrvSysVal, lblSrvPacVal, lblSrvPatchVal, lblSrvTunVal, lblSrvKsVal, lblSrvProcsVal, lblSrvConflict, lblVersion, lblSetNote, lblSetDataNote, lblSetName, lblSetProto, lblSetH, lblSetPt, lblSetU, lblSetPw, lblSetThemeDesc, lblSetPacDesc, lblSetAutostartDesc, lblSetAutoUpdateDesc, lblSetExpDesc, lblSetImpDesc, lblSetAppDesc, lblSetDbgDesc, lblKsState, lblKsMode, lblKsInterval, lblCustName };
+            Label[] mutedLabels = { lblHeaderStatus, lblDetail, lblNodeMeta, lblPatch, lblApp, lblRunPath, lblRunArgs, lblRunFeedback, lblSrvHttpVal, lblSrvSocksVal, lblSrvSysVal, lblSrvPacVal, lblSrvPatchVal, lblSrvTunVal, lblSrvKsVal, lblSrvProcsVal, lblSrvConflict, lblVersion, lblSetNote, lblSetDataNote, lblSetName, lblSetProto, lblSetH, lblSetPt, lblSetU, lblSetPw, lblSetThemeDesc, lblSetPacDesc, lblSetAutostartDesc, lblSetAutoUpdateDesc, lblSetExpDesc, lblSetImpDesc, lblSetAppDesc, lblSetDbgDesc, lblKsState, lblKsMode, lblKsInterval, lblKsAppsCount, lblCustName };
             foreach (var l in mutedLabels) { l.ForeColor = _p.muted; l.BackColor = Color.Transparent; }
             lblDbgCopied.ForeColor = _p.ok;
             lblDbgCopied.BackColor = Color.Transparent;
@@ -8611,7 +9026,7 @@ namespace AntigravityProxyApp
             chkCustShowSys.ForeColor = _p.muted;
             chkCustShowSys.BackColor = Color.Transparent;
 
-            UiInput[] inputs = { inAppPath, inAppArgs, inSetName, inSetH, inSetPt, inSetU, inSetPw, inCustLabel };
+            UiInput[] inputs = { inAppPath, inAppArgs, inSetName, inSetH, inSetPt, inSetU, inSetPw, inCustLabel, inKsAppSearch };
             foreach (var inp in inputs) { if (inp != null) inp.ApplyPalette(_p); }
             tbDbgReport.BackColor = _p.inputBg;
             tbDbgReport.ForeColor = _p.ink;
@@ -8628,7 +9043,7 @@ namespace AntigravityProxyApp
                 lb.SelectedItemForeColor = Color.White;
             }
 
-            UiButton[] secButtons = { btnSettings, btnTheme, btnStatus, btnSpeed, btnAutoProxy, btnCustomizeHome, btnPatch, btnBrowseApp, btnPickInstalledApp, btnSaveApp, btnRunSaved, btnPinToHome, btnDelSaved, btnAddSite, btnSrvRestartXray, btnSrvToggleSys, btnSrvTogglePac, btnSrvPatch, btnSrvToggleTun, btnSrvToggleKs, btnSrvRefresh, btnCheckUpdate, btnClearEnv, btnSetAdd, btnSetDel, btnSetImportUri, btnSetExport, btnSetImport, btnSetTest, btnSetCancel, btnSetDebug, btnKsUnlock, btnKsAddApp, btnKsDelApp, btnDbgBack, btnDbgRefresh, btnDbgOpenLog, btnCustUp, btnCustDown, btnCustAdd, btnCustDel, btnCustReset, btnCustCancel };
+            UiButton[] secButtons = { btnSettings, btnTheme, btnStatus, btnSpeed, btnAutoProxy, btnCustomizeHome, btnPatch, btnBrowseApp, btnPickInstalledApp, btnSaveApp, btnRunSaved, btnPinToHome, btnDelSaved, btnAddSite, btnSrvRestartXray, btnSrvToggleSys, btnSrvTogglePac, btnSrvPatch, btnSrvToggleTun, btnSrvToggleKs, btnSrvRefresh, btnCheckUpdate, btnClearEnv, btnSetAdd, btnSetDel, btnSetImportUri, btnSetExport, btnSetImport, btnSetTest, btnSetCancel, btnSetDebug, btnKsUnlock, btnKsScanApps, btnKsAddApp, btnKsDelApp, btnDbgBack, btnDbgRefresh, btnDbgOpenLog, btnCustUp, btnCustDown, btnCustAdd, btnCustDel, btnCustReset, btnCustCancel };
             foreach (var b in secButtons) StyleSecondaryButton(b);
 
             if (btnWinMin != null)
@@ -8660,6 +9075,7 @@ namespace AntigravityProxyApp
             StylePrimaryButton(btnRunAny);
             StylePrimaryButton(btnUpdate);
             StylePrimaryButton(btnSetSave);
+            StylePrimaryButton(btnKsApply);
             StylePrimaryButton(btnDbgCopy);
             StylePrimaryButton(btnCustSave);
             UpdateSettingsActiveButton(_setCurrentIdx);
@@ -9039,6 +9455,13 @@ namespace AntigravityProxyApp
                     lblKsState.ForeColor = _p.err;
                     btnKsUnlock.Enabled = true;
                 }
+                else if (!string.IsNullOrEmpty(KillSwitchManager.LastError))
+                {
+                    dotKsState.DotColor = _p.err;
+                    lblKsState.Text = "Ошибка: " + KillSwitchManager.LastError;
+                    lblKsState.ForeColor = _p.err;
+                    btnKsUnlock.Enabled = true;
+                }
                 else if (!ks.enabled)
                 {
                     dotKsState.DotColor = _p.muted;
@@ -9049,7 +9472,7 @@ namespace AntigravityProxyApp
                 else if (!isAdmin)
                 {
                     dotKsState.DotColor = _p.warn;
-                    lblKsState.Text = "Требуются права администратора (нажмите «Сохранить»)";
+                    lblKsState.Text = "Требуются права администратора (нажмите «Применить защиту»)";
                     lblKsState.ForeColor = _p.warn;
                     btnKsUnlock.Enabled = true;
                 }
@@ -9995,6 +10418,7 @@ namespace AntigravityProxyApp
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            Application.AddMessageFilter(new HoverWheelMessageFilter());
             Application.Run(new MainForm(enableTunOnStart, startMinimized, applyKsOnStart, unlockKsOnStart));
         }
     }
