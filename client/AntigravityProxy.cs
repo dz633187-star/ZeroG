@@ -1162,6 +1162,8 @@ namespace AntigravityProxyApp
         public bool LanguageServerRunning { get; set; }
         public bool TelegramRunning { get; set; }
         public bool OpenCodeRunning { get; set; }
+        public bool CodexRunning { get; set; }
+        public bool SkydiveRunning { get; set; }
         public bool AgUnlockerConflict { get; set; }
         public bool PacRunning { get; set; }
         public int PacPort { get; set; }
@@ -1203,6 +1205,10 @@ namespace AntigravityProxyApp
                 "      h == \"oaistatic.com\" || dnsDomainIs(h, \".oaistatic.com\") ||\n" +
                 "      h == \"oaiusercontent.com\" || dnsDomainIs(h, \".oaiusercontent.com\") ||\n" +
                 "      h == \"sora.com\" || dnsDomainIs(h, \".sora.com\") ||\n" +
+                "      h == \"openai.org\" || dnsDomainIs(h, \".openai.org\") ||\n" +
+                "      h == \"chatgpt.site\" || dnsDomainIs(h, \".chatgpt.site\") ||\n" +
+                "      h == \"chatgpt-team.site\" || dnsDomainIs(h, \".chatgpt-team.site\") ||\n" +
+                "      h == \"livekit.cloud\" || dnsDomainIs(h, \".livekit.cloud\") ||\n" +
                 "      h == \"cdn.auth0.com\" || h == \"challenges.cloudflare.com\" ||\n" +
                 "      h == \"arkoselabs.com\" || dnsDomainIs(h, \".arkoselabs.com\") ||\n" +
                 "      h == \"featuregates.org\" || dnsDomainIs(h, \".featuregates.org\") ||\n" +
@@ -1665,7 +1671,7 @@ namespace AntigravityProxyApp
                     }
                 }
                 catch { }
-                try { addExe(AppCore.FindCodexApp()); } catch { }
+                try { foreach (var cx in AppCore.FindAllCodexAndSkydiveExes()) addExe(cx); } catch { }
                 try { addExe(AppCore.FindOpenCodeGui()); } catch { }
                 try { addExe(AppCore.FindOpenCodeCli()); } catch { }
             }
@@ -2630,6 +2636,13 @@ namespace AntigravityProxyApp
                     if (cgIdx >= 0) s.homeButtons.Insert(cgIdx + 1, cx);
                     else s.homeButtons.Add(cx);
                 }
+                if (!s.homeButtons.Exists(b => b != null && string.Equals(b.id, "skydive", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var sd = new HomeButtonItem { id = "skydive", label = "Skydive (ChatGPT)", visible = true, primary = false };
+                    int cxIdx = s.homeButtons.FindIndex(b => b != null && string.Equals(b.id, "codex", StringComparison.OrdinalIgnoreCase));
+                    if (cxIdx >= 0) s.homeButtons.Insert(cxIdx + 1, sd);
+                    else s.homeButtons.Add(sd);
+                }
             }
             if (!s.showPatchCard.HasValue) s.showPatchCard = true;
             if (!s.authBrowserProxy.HasValue) s.authBrowserProxy = true;
@@ -2656,6 +2669,7 @@ namespace AntigravityProxyApp
                 new HomeButtonItem { id = "aistudio", label = "AI Studio (Web)", visible = true, primary = false },
                 new HomeButtonItem { id = "chatgpt", label = "ChatGPT (Web)", visible = true, primary = false },
                 new HomeButtonItem { id = "codex", label = "Codex (Desktop)", visible = true, primary = false },
+                new HomeButtonItem { id = "skydive", label = "Skydive (ChatGPT)", visible = true, primary = false },
                 new HomeButtonItem { id = "telegram", label = "Telegram (SOCKS5)", visible = true, primary = false },
                 new HomeButtonItem { id = "opencode_gui", label = "OpenCode GUI", visible = true, primary = false },
                 new HomeButtonItem { id = "opencode_cli", label = "OpenCode CLI", visible = true, primary = false }
@@ -3902,6 +3916,15 @@ namespace AntigravityProxyApp
                         {
                             snap.OpenCodeRunning = true;
                         }
+                        else if (string.Equals(pn, "ChatGPT", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(pn, "codex", StringComparison.OrdinalIgnoreCase))
+                        {
+                            snap.CodexRunning = true;
+                        }
+                        else if (string.Equals(pn, "Skydive", StringComparison.OrdinalIgnoreCase))
+                        {
+                            snap.SkydiveRunning = true;
+                        }
                         else if (string.Equals(pn, "ag_dns", StringComparison.OrdinalIgnoreCase))
                         {
                             snap.AgUnlockerConflict = true;
@@ -4319,6 +4342,14 @@ namespace AntigravityProxyApp
                 foreach (var ag in FindAllAntigravityApps()) addApp("Antigravity IDE", ag);
                 string codex = FindCodexApp();
                 if (!string.IsNullOrEmpty(codex)) addApp("Codex (Desktop)", codex);
+                string skydive = FindSkydiveApp();
+                if (!string.IsNullOrEmpty(skydive)) addApp("Skydive (ChatGPT)", skydive);
+                string codexRoot = FindCodexPackageRoot();
+                if (!string.IsNullOrEmpty(codexRoot))
+                {
+                    string realSkydive = Path.Combine(codexRoot, @"app\resources\skydive\Skydive.exe");
+                    if (File.Exists(realSkydive)) addApp("Skydive (ChatGPT)", realSkydive);
+                }
                 string oc = FindOpenCodeGui();
                 if (!string.IsNullOrEmpty(oc)) addApp("OpenCode", oc);
                 string tg = FindTelegramApp();
@@ -4489,16 +4520,37 @@ namespace AntigravityProxyApp
             }
         }
 
-        public static string FindCodexApp()
+        public static string FindCodexPackageRoot()
         {
-            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string[] candidates = {
-                Path.Combine(local, @"Microsoft\WindowsApps\chatgpt-desktop.exe"),
-                Path.Combine(local, @"Microsoft\WindowsApps\OpenAI.Codex_2p2nqsd0c76g0\chatgpt-desktop.exe"),
-                Path.Combine(local, @"Programs\Codex\Codex.exe"),
-                Path.Combine(local, @"Programs\OpenAI Codex\Codex.exe")
-            };
-            foreach (var p in candidates) { if (File.Exists(p)) return p; }
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"))
+                {
+                    if (key != null)
+                    {
+                        foreach (var name in key.GetSubKeyNames())
+                        {
+                            if (!name.StartsWith("OpenAI.Codex_", StringComparison.OrdinalIgnoreCase)) continue;
+                            try
+                            {
+                                using (var sub = key.OpenSubKey(name))
+                                {
+                                    if (sub == null) continue;
+                                    string root = sub.GetValue("PackageRootFolder") as string;
+                                    if (!string.IsNullOrEmpty(root) && Directory.Exists(root))
+                                    {
+                                        if (File.Exists(Path.Combine(root, @"app\resources\skydive\Skydive.exe")) ||
+                                            File.Exists(Path.Combine(root, @"app\ChatGPT.exe")))
+                                            return root;
+                                    }
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                }
+            }
+            catch { }
 
             try
             {
@@ -4516,16 +4568,104 @@ namespace AntigravityProxyApp
                     {
                         string loc = proc.StandardOutput.ReadToEnd().Trim();
                         proc.WaitForExit(3000);
-                        if (!string.IsNullOrEmpty(loc))
-                        {
-                            string exe = Path.Combine(loc, @"app\ChatGPT.exe");
-                            if (File.Exists(exe)) return exe;
-                        }
+                        if (!string.IsNullOrEmpty(loc) && Directory.Exists(loc))
+                            return loc;
                     }
                 }
             }
             catch { }
             return "";
+        }
+
+        public static string FindCodexApp()
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string[] candidates = {
+                Path.Combine(local, @"Microsoft\WindowsApps\chatgpt-desktop.exe"),
+                Path.Combine(local, @"Microsoft\WindowsApps\OpenAI.Codex_2p2nqsd0c76g0\chatgpt-desktop.exe"),
+                Path.Combine(local, @"Programs\Codex\Codex.exe"),
+                Path.Combine(local, @"Programs\OpenAI Codex\Codex.exe")
+            };
+            foreach (var p in candidates) { if (File.Exists(p)) return p; }
+
+            string loc = FindCodexPackageRoot();
+            if (!string.IsNullOrEmpty(loc))
+            {
+                string exe = Path.Combine(loc, @"app\ChatGPT.exe");
+                if (File.Exists(exe)) return exe;
+            }
+            return "";
+        }
+
+        public static string FindSkydiveApp()
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string[] candidates = {
+                Path.Combine(local, @"Microsoft\WindowsApps\openai-skydive-taskbar.exe"),
+                Path.Combine(local, @"Microsoft\WindowsApps\OpenAI.Codex_2p2nqsd0c76g0\openai-skydive-taskbar.exe")
+            };
+            foreach (var p in candidates) { if (File.Exists(p)) return p; }
+
+            string loc = FindCodexPackageRoot();
+            if (!string.IsNullOrEmpty(loc))
+            {
+                string exe = Path.Combine(loc, @"app\resources\skydive\Skydive.exe");
+                if (File.Exists(exe)) return exe;
+            }
+            return "";
+        }
+
+        public static List<string> FindAllCodexAndSkydiveExes()
+        {
+            var found = new List<string>();
+            Action<string> addUnique = p =>
+            {
+                if (string.IsNullOrEmpty(p) || !File.Exists(p)) return;
+                foreach (var ex in found)
+                    if (string.Equals(ex, p, StringComparison.OrdinalIgnoreCase)) return;
+                found.Add(p);
+            };
+
+            addUnique(FindCodexApp());
+            addUnique(FindSkydiveApp());
+            string pkgRoot = FindCodexPackageRoot();
+            if (!string.IsNullOrEmpty(pkgRoot))
+            {
+                addUnique(Path.Combine(pkgRoot, @"app\ChatGPT.exe"));
+                addUnique(Path.Combine(pkgRoot, @"app\Codex.exe"));
+                addUnique(Path.Combine(pkgRoot, @"app\resources\codex.exe"));
+                addUnique(Path.Combine(pkgRoot, @"app\resources\skydive\Skydive.exe"));
+                addUnique(Path.Combine(pkgRoot, @"app\resources\cua_node\bin\node_modules\@oai\sky\bin\windows\swift\x64\codex-computer-use-swift.exe"));
+                addUnique(Path.Combine(pkgRoot, @"app\resources\cua_node\bin\node_modules\@oai\cua\bin\windows\codex-computer-use.exe"));
+            }
+            return found;
+        }
+
+        public static bool IsCodexRunningWithProxy()
+        {
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    Arguments = "-NoProfile -Command \"Get-CimInstance Win32_Process -Filter \\\"Name='ChatGPT.exe'\\\" | ForEach-Object { $_.CommandLine }\"",
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    CreateNoWindow = true
+                };
+                using (var proc = Process.Start(psi))
+                {
+                    if (proc != null)
+                    {
+                        string output = proc.StandardOutput.ReadToEnd();
+                        proc.WaitForExit(3000);
+                        return !string.IsNullOrEmpty(output) &&
+                               output.IndexOf("--proxy-server=http://127.0.0.1:10809", StringComparison.OrdinalIgnoreCase) >= 0;
+                    }
+                }
+            }
+            catch { }
+            return false;
         }
 
         public static string FindOpenCodeGui()
@@ -4770,11 +4910,15 @@ namespace AntigravityProxyApp
             }
             string bypassScript = FindBypassScript();
             sb.AppendLine("Bypass script: " + (string.IsNullOrEmpty(bypassScript) ? "not found" : bypassScript));
+            string codexExe = FindCodexApp();
+            string skydiveExe = FindSkydiveApp();
+            sb.AppendLine("Codex: " + (string.IsNullOrEmpty(codexExe) ? "not found" : codexExe));
+            sb.AppendLine("Skydive: " + (string.IsNullOrEmpty(skydiveExe) ? "not found" : skydiveExe));
             sb.AppendLine();
 
             // 5. Running processes
             sb.AppendLine("--- Active Processes ---");
-            string[] watchProcs = { "Antigravity", "language_server", "language_server_windows_x64", "xray", "Telegram", "OpenCode", "opencode", "ag_dns" };
+            string[] watchProcs = { "Antigravity", "language_server", "language_server_windows_x64", "xray", "Telegram", "OpenCode", "opencode", "ChatGPT", "codex", "Skydive", "codex-computer-use-swift", "ag_dns" };
             foreach (var pn in watchProcs)
             {
                 try
@@ -6487,9 +6631,9 @@ namespace AntigravityProxyApp
             tbKsAppSearch = inKsAppSearch.Inner;
             chkKsBuiltIn = new CheckBox
             {
-                Text = "Авто: Antigravity / Codex",
+                Text = "Авто: Antigravity / Codex / Skydive",
                 Location = new Point(278, 39),
-                Size = new Size(210, 20),
+                Size = new Size(218, 20),
                 Font = UiFonts.Regular85
             };
             chkKsSavedApps = new CheckBox { Text = "", Location = new Point(-200, -200), Size = new Size(10, 10), Visible = false };
@@ -8439,7 +8583,9 @@ namespace AntigravityProxyApp
                         }
                         var existing = Process.GetProcessesByName("ChatGPT");
                         var existingCodex = Process.GetProcessesByName("codex");
-                        if (existing.Length > 0 || existingCodex.Length > 0)
+                        var existingSkydive = Process.GetProcessesByName("Skydive");
+                        var existingCua = Process.GetProcessesByName("codex-computer-use-swift");
+                        if (existing.Length > 0 || existingCodex.Length > 0 || existingSkydive.Length > 0)
                         {
                             var dr = MessageBox.Show(
                                 "Codex / ChatGPT уже запущен (если он был открыт без прокси, повторный запуск не применит настройки прокси).\r\n\r\nЗакрыть текущие процессы и перезапустить через прокси?",
@@ -8448,8 +8594,10 @@ namespace AntigravityProxyApp
                                 MessageBoxIcon.Question);
                             if (dr == DialogResult.Yes)
                             {
+                                foreach (var pr in existingSkydive) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
                                 foreach (var pr in existing) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
                                 foreach (var pr in existingCodex) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
+                                foreach (var pr in existingCua) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
                                 System.Threading.Thread.Sleep(500);
                             }
                         }
@@ -8461,6 +8609,60 @@ namespace AntigravityProxyApp
                     catch (Exception ex)
                     {
                         MessageBox.Show("Не удалось запустить Codex: " + ex.Message, "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                    break;
+
+                case "skydive":
+                    try
+                    {
+                        if (!AppCore.TestPort(10809)) AppCore.RestartXray();
+                        string codex = AppCore.FindCodexApp();
+                        string skydive = AppCore.FindSkydiveApp();
+                        if (string.IsNullOrEmpty(codex) && string.IsNullOrEmpty(skydive))
+                        {
+                            MessageBox.Show("Приложение Skydive (OpenAI.Codex / Skydive.exe) не найдено.", "ZeroG", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            return;
+                        }
+                        var existingChat = Process.GetProcessesByName("ChatGPT");
+                        var existingSkydive = Process.GetProcessesByName("Skydive");
+                        var existingCodex = Process.GetProcessesByName("codex");
+                        var existingCua = Process.GetProcessesByName("codex-computer-use-swift");
+                        if (existingChat.Length > 0 || existingSkydive.Length > 0)
+                        {
+                            bool alreadyProxied = (existingChat.Length > 0) && await Task.Run(() => AppCore.IsCodexRunningWithProxy());
+                            if (!alreadyProxied)
+                            {
+                                var dr = MessageBox.Show(
+                                    "Skydive / ChatGPT уже запущен без прокси (повторный запуск не применит настройки прокси).\r\n\r\nЗакрыть текущие процессы (ChatGPT, Skydive, Codex) и перезапустить через прокси?",
+                                    "Перезапуск Skydive через прокси",
+                                    MessageBoxButtons.YesNo,
+                                    MessageBoxIcon.Question);
+                                if (dr == DialogResult.Yes)
+                                {
+                                    foreach (var pr in existingSkydive) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
+                                    foreach (var pr in existingChat) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
+                                    foreach (var pr in existingCodex) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
+                                    foreach (var pr in existingCua) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
+                                    System.Threading.Thread.Sleep(500);
+                                }
+                            }
+                        }
+                        AppCore.EnsureCodexProxyEnv();
+                        if (!string.IsNullOrEmpty(codex))
+                        {
+                            string args = string.Format("--open-skydive --proxy-server=http://127.0.0.1:10809 --proxy-bypass-list=\"<local>;localhost;127.0.0.1;::1;{0}\"", Environment.MachineName);
+                            AppCore.Log("Launch Skydive via Codex: " + codex + " " + args);
+                            AppCore.StartWithProxyEnv(codex, args, Path.GetDirectoryName(codex));
+                        }
+                        else
+                        {
+                            AppCore.Log("Launch Skydive direct: " + skydive);
+                            AppCore.StartWithProxyEnv(skydive, "", Path.GetDirectoryName(skydive));
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show("Не удалось запустить Skydive: " + ex.Message, "ZeroG", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     }
                     break;
 
@@ -10018,6 +10220,8 @@ namespace AntigravityProxyApp
             if (snap.LanguageServerRunning) activeList.Add("language_server");
             if (snap.TelegramRunning) activeList.Add("Telegram");
             if (snap.OpenCodeRunning) activeList.Add("OpenCode");
+            if (snap.CodexRunning) activeList.Add("Codex");
+            if (snap.SkydiveRunning) activeList.Add("Skydive");
 
             if (activeList.Count > 0)
             {
@@ -10291,6 +10495,7 @@ namespace AntigravityProxyApp
             trayMenu.Items.Add(new ToolStripSeparator());
             var miLaunchAg = trayMenu.Items.Add("Запустить Antigravity");
             var miLaunchCodex = trayMenu.Items.Add("Запустить Codex");
+            var miLaunchSkydive = trayMenu.Items.Add("Запустить Skydive");
             trayMenu.Items.Add(new ToolStripSeparator());
             var miServices = trayMenu.Items.Add("Сервисы");
             var miSettings = trayMenu.Items.Add("Настройки");
@@ -10329,6 +10534,7 @@ namespace AntigravityProxyApp
             miKsUnlock.Click += async (s, e) => await UnlockKillSwitchAction();
             miLaunchAg.Click += (s, e) => { ExecuteHomeButton(new HomeButtonItem { id = "antigravity" }); };
             miLaunchCodex.Click += (s, e) => { ExecuteHomeButton(new HomeButtonItem { id = "codex" }); };
+            miLaunchSkydive.Click += (s, e) => { ExecuteHomeButton(new HomeButtonItem { id = "skydive" }); };
 
             Action showForm = () =>
             {
