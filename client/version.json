@@ -1,5 +1,5 @@
 {
-  "version": "2.2.1",
-  "downloadUrl": "https://github.com/dz633187-star/ZeroG/releases/download/v2.2.1/AntigravityProxy.exe",
-  "notes": "Отдельная вкладка «Защита» в боковом меню с автопоиском установленных программ и поиском по списку, исправление правила loopback для Windows Firewall и отмены автоблокировки браузеров из сохранённых сайтов, исправление прокрутки колёсиком мыши."
+  "version": "2.2.2",
+  "downloadUrl": "https://github.com/dz633187-star/ZeroG/releases/download/v2.2.2/AntigravityProxy.exe",
+  "notes": "Добавлена поддержка проксирования Skydive (ChatGPT): кнопка на главном экране и в трее, запуск через прокси-флаги и env, автозащита реальных процессов Codex/Skydive в Kill Switch, расширение PAC-доменов (openai.org, chatgpt.site, livekit.cloud), отображение в «Сервисах» и отладке; удалён неиспользуемый модуль AGDNS."
 }
