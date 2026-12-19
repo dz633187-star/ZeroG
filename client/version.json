@@ -1,5 +1,5 @@
 {
-  "version": "2.2.2",
-  "downloadUrl": "https://github.com/dz633187-star/ZeroG/releases/download/v2.2.2/AntigravityProxy.exe",
-  "notes": "Добавлена поддержка проксирования Skydive (ChatGPT): кнопка на главном экране и в трее, запуск через прокси-флаги и env, автозащита реальных процессов Codex/Skydive в Kill Switch, расширение PAC-доменов (openai.org, chatgpt.site, livekit.cloud), отображение в «Сервисах» и отладке; удалён неиспользуемый модуль AGDNS."
+  "version": "2.2.3",
+  "downloadUrl": "https://github.com/dz633187-star/ZeroG/releases/download/v2.2.3/AntigravityProxy.exe",
+  "notes": "Исправлено проксирование Skydive (ChatGPT): автопредложение включения VPN-туннеля (TUN) с поддержкой UAC (--enable-tun --launch-skydive) и сбросом старых сокетов Skydive.exe, а также блокировка внешнего UDP в Xray TUN для HTTP-прокси для быстрого отката WebRTC (SkydiveRTC) на TURN-over-TLS TCP:443."
 }
