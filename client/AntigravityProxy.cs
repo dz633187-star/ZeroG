@@ -3118,6 +3118,12 @@ namespace AntigravityProxyApp
                         { "inboundTag", new object[] { "tun-in" } },
                         { "port", "53" },
                         { "outboundTag", "dns-out" }
+                    },
+                    new Dictionary<string, object>
+                    {
+                        { "type", "field" },
+                        { "ip", directIps.ToArray() },
+                        { "outboundTag", "direct" }
                     }
                 };
                 if (proto == "http")
@@ -3127,16 +3133,9 @@ namespace AntigravityProxyApp
                         { "type", "field" },
                         { "inboundTag", new object[] { "tun-in" } },
                         { "network", "udp" },
-                        { "port", "443" },
                         { "outboundTag", "block" }
                     });
                 }
-                rules.Add(new Dictionary<string, object>
-                {
-                    { "type", "field" },
-                    { "ip", directIps.ToArray() },
-                    { "outboundTag", "direct" }
-                });
                 rules.Add(new Dictionary<string, object>
                 {
                     { "type", "field" },
@@ -6052,14 +6051,17 @@ namespace AntigravityProxyApp
         private bool _startMinimized = false;
         private bool _applyKsOnStart = false;
         private bool _unlockKsOnStart = false;
+        private bool _launchSkydiveOnStart = false;
+        private Func<Task> _toggleVpnModeAction;
         private bool _skipShutdownOnExit = false;
 
-        public MainForm(bool enableTunOnStart = false, bool startMinimized = false, bool applyKsOnStart = false, bool unlockKsOnStart = false)
+        public MainForm(bool enableTunOnStart = false, bool startMinimized = false, bool applyKsOnStart = false, bool unlockKsOnStart = false, bool launchSkydiveOnStart = false)
         {
             if (enableTunOnStart) AppCore.TunEnabled = true;
             _startMinimized = startMinimized;
             _applyKsOnStart = applyKsOnStart;
             _unlockKsOnStart = unlockKsOnStart;
+            _launchSkydiveOnStart = launchSkydiveOnStart;
             Text = "ZeroG";
             ClientSize = new Size(736, 540);
             StartPosition = FormStartPosition.CenterScreen;
@@ -6136,6 +6138,11 @@ namespace AntigravityProxyApp
                 UpdateVpnModeButton();
                 UpdateKillSwitchUI();
                 UpdateStatusAsync();
+                if (_launchSkydiveOnStart)
+                {
+                    _launchSkydiveOnStart = false;
+                    ExecuteHomeButton(new HomeButtonItem { id = "skydive" });
+                }
                 if (_settings.autoCheckUpdates != false)
                 {
                     await Task.Delay(2500);
@@ -8211,6 +8218,7 @@ namespace AntigravityProxyApp
                 UpdateStatusAsync();
                 if (_activeTab == 2) RefreshServicesAsync();
             };
+            _toggleVpnModeAction = toggleVpnModeAction;
 
             btnVpnMode.Click += async (s, e) => await toggleVpnModeAction();
             btnSrvToggleTun.Click += async (s, e) => await toggleVpnModeAction();
@@ -8623,11 +8631,48 @@ namespace AntigravityProxyApp
                             MessageBox.Show("Приложение Skydive (OpenAI.Codex / Skydive.exe) не найдено.", "ZeroG", MessageBoxButtons.OK, MessageBoxIcon.Information);
                             return;
                         }
+
+                        bool tunActive = AppCore.TunEnabled && AppCore.TestTunActive();
+                        bool justEnabledTun = false;
+                        if (!tunActive)
+                        {
+                            var drTun = MessageBox.Show(
+                                "Skydive (ChatGPT) запускается через Windows AppModel и использует нативный WebRTC (SkydiveRTC), поэтому игнорирует обычные переменные HTTP_PROXY и без туннеля подключается напрямую с вашего IP (ошибка «Couldn't verify the connection»).\r\n\r\nВключить VPN-туннель (TUN) сейчас и запустить Skydive через него?",
+                                "Требуется VPN-туннель (TUN) для Skydive",
+                                MessageBoxButtons.YesNoCancel,
+                                MessageBoxIcon.Question);
+                            if (drTun == DialogResult.Cancel) return;
+                            if (drTun == DialogResult.Yes)
+                            {
+                                var act = GetActiveProxy();
+                                if (act == null || string.IsNullOrEmpty(act.host))
+                                {
+                                    MessageBox.Show("Сначала укажите адрес прокси в «Настройках».", "ZeroG", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                                    return;
+                                }
+                                if (!AppCore.IsRunAsAdmin())
+                                {
+                                    foreach (var pr in Process.GetProcessesByName("Skydive")) { try { pr.Kill(); } catch { } }
+                                    ElevateAndRestart("--enable-tun --launch-skydive");
+                                    return;
+                                }
+                                if (_toggleVpnModeAction != null) await _toggleVpnModeAction();
+                                tunActive = AppCore.TunEnabled && AppCore.TestTunActive();
+                                if (!tunActive) return;
+                                justEnabledTun = true;
+                            }
+                        }
+
                         var existingChat = Process.GetProcessesByName("ChatGPT");
                         var existingSkydive = Process.GetProcessesByName("Skydive");
                         var existingCodex = Process.GetProcessesByName("codex");
                         var existingCua = Process.GetProcessesByName("codex-computer-use-swift");
-                        if (existingChat.Length > 0 || existingSkydive.Length > 0)
+                        if (justEnabledTun && existingSkydive.Length > 0)
+                        {
+                            foreach (var pr in existingSkydive) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
+                            System.Threading.Thread.Sleep(400);
+                        }
+                        else if (!tunActive && (existingChat.Length > 0 || existingSkydive.Length > 0))
                         {
                             bool alreadyProxied = (existingChat.Length > 0) && await Task.Run(() => AppCore.IsCodexRunningWithProxy());
                             if (!alreadyProxied)
@@ -10585,6 +10630,7 @@ namespace AntigravityProxyApp
             bool startMinimized = false;
             bool applyKsOnStart = false;
             bool unlockKsOnStart = false;
+            bool launchSkydiveOnStart = false;
             if (args != null)
             {
                 foreach (var a in args)
@@ -10597,6 +10643,8 @@ namespace AntigravityProxyApp
                         applyKsOnStart = true;
                     if (string.Equals(a, "--unlock-ks", StringComparison.OrdinalIgnoreCase))
                         unlockKsOnStart = true;
+                    if (string.Equals(a, "--launch-skydive", StringComparison.OrdinalIgnoreCase))
+                        launchSkydiveOnStart = true;
                 }
             }
 
@@ -10620,7 +10668,7 @@ namespace AntigravityProxyApp
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.AddMessageFilter(new HoverWheelMessageFilter());
-            Application.Run(new MainForm(enableTunOnStart, startMinimized, applyKsOnStart, unlockKsOnStart));
+            Application.Run(new MainForm(enableTunOnStart, startMinimized, applyKsOnStart, unlockKsOnStart, launchSkydiveOnStart));
         }
     }
 }
