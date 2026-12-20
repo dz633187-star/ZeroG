@@ -1,5 +1,5 @@
 {
-  "version": "2.3.0",
-  "downloadUrl": "https://github.com/dz633187-star/ZeroG/releases/download/v2.3.0/AntigravityProxy.exe",
-  "notes": "Проксирование Skydive (ChatGPT) без TUN и без прав администратора через встроенную Winsock/env hook DLL (skydive_proxy.dll): автоматическое подключение к Skydive.exe, перенаправление TCP в SOCKS5 :10808 и UDP в SOCKS5 UDP ASSOCIATE либо быстрый откат WebRTC на TURN-over-TLS для HTTP-прокси. Также исправлен конфликт Kill Switch (apps) с интерфейсом AntigravityTUN."
+  "version": "2.3.1",
+  "downloadUrl": "https://github.com/dz633187-star/ZeroG/releases/download/v2.3.1/AntigravityProxy.exe",
+  "notes": "Исправлен перехват bind/getsockname в skydive_proxy.dll (сокеты SkydiveRTC, привязанные к локальному IP, теперь переписываются на 0.0.0.0/[::] для работы через 127.0.0.1:10808 без TUN), увеличен таймаут SOCKS5 CONNECT до 12 с. Исправлены ложные отключения Kill Switch на SOCKS5 (ReadExact, таймаут 7.5 с и 2-ступенчатая проверка перед блокировкой)."
 }
