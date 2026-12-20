@@ -1534,6 +1534,12 @@ namespace AntigravityProxyApp
 
         private static void AddRule(object rules, string name, int action, string appPath, string remoteAddrs, int proto, string remotePorts, string interfaceName)
         {
+            object[] ifaces = string.IsNullOrEmpty(interfaceName) ? null : new object[] { interfaceName };
+            AddRuleIfaces(rules, name, action, appPath, remoteAddrs, proto, remotePorts, ifaces);
+        }
+
+        private static void AddRuleIfaces(object rules, string name, int action, string appPath, string remoteAddrs, int proto, string remotePorts, object[] interfaceNames)
+        {
             object rule = CreateFwRule();
             ComSet(rule, "Name", name);
             ComSet(rule, "Grouping", RuleGroup);
@@ -1546,11 +1552,28 @@ namespace AntigravityProxyApp
             if (!string.IsNullOrEmpty(remoteAddrs)) ComSet(rule, "RemoteAddresses", remoteAddrs);
             if (proto > 0) ComSet(rule, "Protocol", proto);
             if (!string.IsNullOrEmpty(remotePorts)) ComSet(rule, "RemotePorts", remotePorts);
-            if (!string.IsNullOrEmpty(interfaceName))
+            if (interfaceNames != null && interfaceNames.Length > 0)
             {
-                ComSet(rule, "Interfaces", new object[] { interfaceName });
+                ComSet(rule, "Interfaces", interfaceNames);
             }
             ComCall(rules, "Add", rule);
+        }
+
+        private static object[] GetNonTunInterfaceNames()
+        {
+            var list = new List<object>();
+            try
+            {
+                foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                    if (string.Equals(ni.Name, "AntigravityTUN", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!string.IsNullOrEmpty(ni.Name) && !list.Contains(ni.Name))
+                        list.Add(ni.Name);
+                }
+            }
+            catch { }
+            return list.ToArray();
         }
 
         private static void EnsureBaselineSaved(object policy, string mode, List<string> cachedIps)
@@ -1774,9 +1797,15 @@ namespace AntigravityProxyApp
                             DisarmInternal();
                             return false;
                         }
+                        object[] blockIfaces = null;
+                        if (tunActive && !lockedDown && AppCore.TestTunActive())
+                        {
+                            var nonTun = GetNonTunInterfaceNames();
+                            if (nonTun.Length > 0) blockIfaces = nonTun;
+                        }
                         for (int i = 0; i < apps.Count; i++)
                         {
-                            AddRule(rules, RulePrefix + "Block_App_" + i, ACTION_BLOCK, apps[i], remoteBlock, 256, null, null);
+                            AddRuleIfaces(rules, RulePrefix + "Block_App_" + i, ACTION_BLOCK, apps[i], remoteBlock, 256, null, blockIfaces);
                         }
 
                         var st = LoadStateFile() ?? new KillSwitchStateFile();
@@ -3166,6 +3195,7 @@ namespace AntigravityProxyApp
                     catch { }
                 }
                 File.WriteAllText(XrayCfg, json, new UTF8Encoding(false));
+                SyncSkydiveHookConfig(proto);
             }
             catch (Exception ex)
             {
@@ -3176,6 +3206,7 @@ namespace AntigravityProxyApp
                     File.WriteAllText(tmp, json, new UTF8Encoding(false));
                     File.Copy(tmp, XrayCfg, true);
                     File.Delete(tmp);
+                    SyncSkydiveHookConfig(proto);
                 }
                 catch (Exception ex2)
                 {
@@ -4640,6 +4671,192 @@ namespace AntigravityProxyApp
             return found;
         }
 
+        public static string SkydiveProxyDllPath
+        {
+            get { return Path.Combine(AppRoot, "skydive_proxy.dll"); }
+        }
+
+        public static string SkydiveHookLogPath
+        {
+            get { return Path.Combine(Path.GetTempPath(), "zerog-skydive-hook.log"); }
+        }
+
+        public static void SyncSkydiveHookConfig(string proto)
+        {
+            try
+            {
+                string norm = (proto ?? "http").Trim().ToLowerInvariant();
+                if (norm == "socks5") norm = "socks";
+                string cfgPath = Path.Combine(Path.GetTempPath(), "zerog-skydive-proxy.cfg");
+                File.WriteAllText(cfgPath, "proto=" + norm + "\r\n", Encoding.ASCII);
+            }
+            catch { }
+        }
+
+        public static string EnsureSkydiveProxyDll()
+        {
+            string dst = SkydiveProxyDllPath;
+            try
+            {
+                var asm = Assembly.GetExecutingAssembly();
+                using (var stream = asm.GetManifestResourceStream("skydive_proxy.dll"))
+                {
+                    if (stream != null)
+                    {
+                        byte[] resBytes;
+                        using (var ms = new MemoryStream())
+                        {
+                            stream.CopyTo(ms);
+                            resBytes = ms.ToArray();
+                        }
+                        if (!Directory.Exists(AppRoot)) Directory.CreateDirectory(AppRoot);
+                        bool needWrite = !File.Exists(dst);
+                        if (!needWrite)
+                        {
+                            try
+                            {
+                                byte[] existing = File.ReadAllBytes(dst);
+                                if (existing.Length != resBytes.Length)
+                                {
+                                    needWrite = true;
+                                }
+                                else
+                                {
+                                    for (int i = 0; i < existing.Length; i++)
+                                    {
+                                        if (existing[i] != resBytes[i]) { needWrite = true; break; }
+                                    }
+                                }
+                            }
+                            catch { needWrite = false; }
+                        }
+                        if (needWrite)
+                        {
+                            try
+                            {
+                                File.WriteAllBytes(dst, resBytes);
+                            }
+                            catch (IOException)
+                            {
+                                // Loaded by running Skydive.exe; keep using existing copy
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("EnsureSkydiveProxyDll: " + ex.Message);
+            }
+
+            if (File.Exists(dst)) return dst;
+            string alongside = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "skydive_proxy.dll");
+            if (File.Exists(alongside)) return alongside;
+            return "";
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr VirtualAllocEx(IntPtr hProcess, IntPtr lpAddress, UIntPtr dwSize, uint flAllocationType, uint flProtect);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool WriteProcessMemory(IntPtr hProcess, IntPtr lpBaseAddress, byte[] lpBuffer, UIntPtr nSize, out UIntPtr lpNumberOfBytesWritten);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr CreateRemoteThread(IntPtr hProcess, IntPtr lpThreadAttributes, UIntPtr dwStackSize, IntPtr lpStartAddress, IntPtr lpParameter, uint dwCreationFlags, IntPtr lpThreadId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool VirtualFreeEx(IntPtr hProcess, IntPtr lpAddress, UIntPtr dwSize, uint dwFreeType);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        private static extern IntPtr GetModuleHandle(string lpModuleName);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Ansi, ExactSpelling = true, SetLastError = true)]
+        private static extern IntPtr GetProcAddress(IntPtr hModule, string procName);
+
+        public static bool InjectSkydiveProxy(int pid)
+        {
+            string dllPath = EnsureSkydiveProxyDll();
+            if (string.IsNullOrEmpty(dllPath) || !File.Exists(dllPath))
+            {
+                Log("InjectSkydiveProxy: skydive_proxy.dll not found");
+                return false;
+            }
+
+            try
+            {
+                var cur = GetCurrentXrayServer();
+                if (cur != null) SyncSkydiveHookConfig(cur.NormalizedProtocol());
+            }
+            catch { }
+
+            IntPtr hProc = IntPtr.Zero;
+            IntPtr remoteMem = IntPtr.Zero;
+            IntPtr hThread = IntPtr.Zero;
+            try
+            {
+                hProc = OpenProcess(0x043A, false, pid);
+                if (hProc == IntPtr.Zero)
+                {
+                    Log("InjectSkydiveProxy: OpenProcess PID=" + pid + " failed, err=" + Marshal.GetLastWin32Error());
+                    return false;
+                }
+
+                byte[] pathBytes = Encoding.Unicode.GetBytes(dllPath + "\0");
+                remoteMem = VirtualAllocEx(hProc, IntPtr.Zero, (UIntPtr)pathBytes.Length, 0x3000, 0x04);
+                if (remoteMem == IntPtr.Zero)
+                {
+                    Log("InjectSkydiveProxy: VirtualAllocEx PID=" + pid + " failed, err=" + Marshal.GetLastWin32Error());
+                    return false;
+                }
+
+                UIntPtr written;
+                if (!WriteProcessMemory(hProc, remoteMem, pathBytes, (UIntPtr)pathBytes.Length, out written))
+                {
+                    Log("InjectSkydiveProxy: WriteProcessMemory PID=" + pid + " failed, err=" + Marshal.GetLastWin32Error());
+                    return false;
+                }
+
+                IntPtr hKernel = GetModuleHandle("kernel32.dll");
+                IntPtr loadLib = GetProcAddress(hKernel, "LoadLibraryW");
+                if (loadLib == IntPtr.Zero)
+                {
+                    Log("InjectSkydiveProxy: LoadLibraryW not resolved");
+                    return false;
+                }
+
+                hThread = CreateRemoteThread(hProc, IntPtr.Zero, UIntPtr.Zero, loadLib, remoteMem, 0, IntPtr.Zero);
+                if (hThread == IntPtr.Zero)
+                {
+                    Log("InjectSkydiveProxy: CreateRemoteThread PID=" + pid + " failed, err=" + Marshal.GetLastWin32Error());
+                    return false;
+                }
+
+                uint waitRes = WaitForSingleObject(hThread, 3000);
+                Log("InjectSkydiveProxy: PID=" + pid + " OK (wait=" + waitRes + ")");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log("InjectSkydiveProxy: PID=" + pid + " exception: " + ex.Message);
+                return false;
+            }
+            finally
+            {
+                if (hThread != IntPtr.Zero) CloseHandle(hThread);
+                if (remoteMem != IntPtr.Zero && hProc != IntPtr.Zero) VirtualFreeEx(hProc, remoteMem, UIntPtr.Zero, 0x8000);
+                if (hProc != IntPtr.Zero) CloseHandle(hProc);
+            }
+        }
+
         public static bool IsCodexRunningWithProxy()
         {
             try
@@ -4913,6 +5130,19 @@ namespace AntigravityProxyApp
             string skydiveExe = FindSkydiveApp();
             sb.AppendLine("Codex: " + (string.IsNullOrEmpty(codexExe) ? "not found" : codexExe));
             sb.AppendLine("Skydive: " + (string.IsNullOrEmpty(skydiveExe) ? "not found" : skydiveExe));
+            string hookDll = SkydiveProxyDllPath;
+            sb.AppendLine("Skydive Hook DLL: " + hookDll + " (exists=" + File.Exists(hookDll) + ")");
+            try
+            {
+                if (File.Exists(SkydiveHookLogPath))
+                {
+                    var hlines = File.ReadAllLines(SkydiveHookLogPath, Encoding.UTF8);
+                    int hs = Math.Max(0, hlines.Length - 10);
+                    sb.AppendLine("Skydive Hook Log (last " + (hlines.Length - hs) + " lines):");
+                    for (int i = hs; i < hlines.Length; i++) sb.AppendLine("  " + hlines[i]);
+                }
+            }
+            catch { }
             sb.AppendLine();
 
             // 5. Running processes
@@ -6044,6 +6274,11 @@ namespace AntigravityProxyApp
         private TrayStatus _lastTrayStatus = TrayStatus.Unknown;
         private System.Windows.Forms.Timer _trayTimer;
         private System.Windows.Forms.Timer _ksTimer;
+        private System.Windows.Forms.Timer _skydiveTimer;
+        private readonly HashSet<int> _injectedSkydivePids = new HashSet<int>();
+        private readonly Dictionary<int, int> _skydiveInjectAttempts = new Dictionary<int, int>();
+        private DateTime _skydiveBurstUntil = DateTime.MinValue;
+        private bool _skydiveInjecting = false;
         private volatile bool _ksChecking = false;
         private int _ksFailCount = 0;
         private bool _ksSettingLoad = false;
@@ -6163,6 +6398,7 @@ namespace AntigravityProxyApp
             {
                 if (_trayTimer != null) _trayTimer.Stop();
                 if (_ksTimer != null) _ksTimer.Stop();
+                if (_skydiveTimer != null) _skydiveTimer.Stop();
                 if (!_skipShutdownOnExit)
                 {
                     AppCore.ShutdownAll(true);
@@ -8623,7 +8859,7 @@ namespace AntigravityProxyApp
                 case "skydive":
                     try
                     {
-                        if (!AppCore.TestPort(10809)) AppCore.RestartXray();
+                        if (!AppCore.TestPort(10809) || !AppCore.TestPort(10808)) AppCore.RestartXray();
                         string codex = AppCore.FindCodexApp();
                         string skydive = AppCore.FindSkydiveApp();
                         if (string.IsNullOrEmpty(codex) && string.IsNullOrEmpty(skydive))
@@ -8632,76 +8868,65 @@ namespace AntigravityProxyApp
                             return;
                         }
 
-                        bool tunActive = AppCore.TunEnabled && AppCore.TestTunActive();
-                        bool justEnabledTun = false;
-                        if (!tunActive)
+                        var actP = GetActiveProxy();
+                        if (actP != null) AppCore.SyncSkydiveHookConfig(actP.NormalizedProtocol());
+                        AppCore.EnsureSkydiveProxyDll();
+
+                        var existingSkydive = Process.GetProcessesByName("Skydive");
+                        bool killedUnhooked = false;
+                        foreach (var pr in existingSkydive)
                         {
-                            var drTun = MessageBox.Show(
-                                "Skydive (ChatGPT) запускается через Windows AppModel и использует нативный WebRTC (SkydiveRTC), поэтому игнорирует обычные переменные HTTP_PROXY и без туннеля подключается напрямую с вашего IP (ошибка «Couldn't verify the connection»).\r\n\r\nВключить VPN-туннель (TUN) сейчас и запустить Skydive через него?",
-                                "Требуется VPN-туннель (TUN) для Skydive",
-                                MessageBoxButtons.YesNoCancel,
-                                MessageBoxIcon.Question);
-                            if (drTun == DialogResult.Cancel) return;
-                            if (drTun == DialogResult.Yes)
+                            try
                             {
-                                var act = GetActiveProxy();
-                                if (act == null || string.IsNullOrEmpty(act.host))
+                                if (!_injectedSkydivePids.Contains(pr.Id))
                                 {
-                                    MessageBox.Show("Сначала укажите адрес прокси в «Настройках».", "ZeroG", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                                    return;
+                                    pr.Kill();
+                                    pr.WaitForExit(1500);
+                                    killedUnhooked = true;
                                 }
-                                if (!AppCore.IsRunAsAdmin())
-                                {
-                                    foreach (var pr in Process.GetProcessesByName("Skydive")) { try { pr.Kill(); } catch { } }
-                                    ElevateAndRestart("--enable-tun --launch-skydive");
-                                    return;
-                                }
-                                if (_toggleVpnModeAction != null) await _toggleVpnModeAction();
-                                tunActive = AppCore.TunEnabled && AppCore.TestTunActive();
-                                if (!tunActive) return;
-                                justEnabledTun = true;
                             }
+                            catch { }
                         }
+                        if (killedUnhooked) System.Threading.Thread.Sleep(300);
 
                         var existingChat = Process.GetProcessesByName("ChatGPT");
-                        var existingSkydive = Process.GetProcessesByName("Skydive");
-                        var existingCodex = Process.GetProcessesByName("codex");
-                        var existingCua = Process.GetProcessesByName("codex-computer-use-swift");
-                        if (justEnabledTun && existingSkydive.Length > 0)
+                        if (existingChat.Length > 0)
                         {
-                            foreach (var pr in existingSkydive) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
-                            System.Threading.Thread.Sleep(400);
-                        }
-                        else if (!tunActive && (existingChat.Length > 0 || existingSkydive.Length > 0))
-                        {
-                            bool alreadyProxied = (existingChat.Length > 0) && await Task.Run(() => AppCore.IsCodexRunningWithProxy());
+                            bool alreadyProxied = await Task.Run(() => AppCore.IsCodexRunningWithProxy());
                             if (!alreadyProxied)
                             {
                                 var dr = MessageBox.Show(
-                                    "Skydive / ChatGPT уже запущен без прокси (повторный запуск не применит настройки прокси).\r\n\r\nЗакрыть текущие процессы (ChatGPT, Skydive, Codex) и перезапустить через прокси?",
+                                    "ChatGPT / Codex уже запущен без прокси (повторный запуск не применит настройки прокси).\r\n\r\nЗакрыть текущие процессы (ChatGPT, Skydive, Codex) и перезапустить через прокси?",
                                     "Перезапуск Skydive через прокси",
                                     MessageBoxButtons.YesNo,
                                     MessageBoxIcon.Question);
                                 if (dr == DialogResult.Yes)
                                 {
-                                    foreach (var pr in existingSkydive) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
+                                    foreach (var pr in Process.GetProcessesByName("Skydive")) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
                                     foreach (var pr in existingChat) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
-                                    foreach (var pr in existingCodex) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
-                                    foreach (var pr in existingCua) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
+                                    foreach (var pr in Process.GetProcessesByName("codex")) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
+                                    foreach (var pr in Process.GetProcessesByName("codex-computer-use-swift")) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
                                     System.Threading.Thread.Sleep(500);
                                 }
                             }
                         }
+
+                        if (_skydiveTimer != null)
+                        {
+                            _skydiveBurstUntil = DateTime.UtcNow.AddSeconds(8);
+                            _skydiveTimer.Interval = 60;
+                        }
+
                         AppCore.EnsureCodexProxyEnv();
                         if (!string.IsNullOrEmpty(codex))
                         {
                             string args = string.Format("--open-skydive --proxy-server=http://127.0.0.1:10809 --proxy-bypass-list=\"<local>;localhost;127.0.0.1;::1;{0}\"", Environment.MachineName);
-                            AppCore.Log("Launch Skydive via Codex: " + codex + " " + args);
+                            AppCore.Log("Launch Skydive via Codex (hook mode): " + codex + " " + args);
                             AppCore.StartWithProxyEnv(codex, args, Path.GetDirectoryName(codex));
                         }
                         else
                         {
-                            AppCore.Log("Launch Skydive direct: " + skydive);
+                            AppCore.Log("Launch Skydive direct (hook mode): " + skydive);
                             AppCore.StartWithProxyEnv(skydive, "", Path.GetDirectoryName(skydive));
                         }
                     }
@@ -9364,6 +9589,7 @@ namespace AntigravityProxyApp
                 PacServer.StopAndCleanup();
                 if (_trayTimer != null) _trayTimer.Stop();
                 if (_ksTimer != null) _ksTimer.Stop();
+                if (_skydiveTimer != null) _skydiveTimer.Stop();
                 _skipShutdownOnExit = true;
                 _isExiting = true;
                 if (notifyIcon != null)
@@ -10525,6 +10751,82 @@ namespace AntigravityProxyApp
             };
             _trayTimer.Start();
 
+            _skydiveTimer = new System.Windows.Forms.Timer { Interval = 500 };
+            _skydiveTimer.Tick += async (s, e) =>
+            {
+                if (DateTime.UtcNow >= _skydiveBurstUntil && _skydiveTimer.Interval != 500)
+                    _skydiveTimer.Interval = 500;
+                if (_skydiveInjecting) return;
+
+                Process[] sds = null;
+                try { sds = Process.GetProcessesByName("Skydive"); } catch { }
+                if (sds == null || sds.Length == 0)
+                {
+                    if (_injectedSkydivePids.Count > 0) _injectedSkydivePids.Clear();
+                    if (_skydiveInjectAttempts.Count > 0) _skydiveInjectAttempts.Clear();
+                    return;
+                }
+
+                var alive = new HashSet<int>();
+                var toInject = new List<int>();
+                foreach (var p in sds)
+                {
+                    try
+                    {
+                        int pid = p.Id;
+                        alive.Add(pid);
+                        if (_injectedSkydivePids.Contains(pid)) continue;
+                        int attempts = 0;
+                        _skydiveInjectAttempts.TryGetValue(pid, out attempts);
+                        if (attempts < 3) toInject.Add(pid);
+                    }
+                    catch { }
+                    finally
+                    {
+                        try { p.Dispose(); } catch { }
+                    }
+                }
+                _injectedSkydivePids.IntersectWith(alive);
+                var deadKeys = new List<int>();
+                foreach (var k in _skydiveInjectAttempts.Keys)
+                {
+                    if (!alive.Contains(k)) deadKeys.Add(k);
+                }
+                foreach (var k in deadKeys) _skydiveInjectAttempts.Remove(k);
+
+                if (toInject.Count == 0) return;
+
+                _skydiveInjecting = true;
+                try
+                {
+                    foreach (var pid in toInject)
+                    {
+                        int prev = 0;
+                        _skydiveInjectAttempts.TryGetValue(pid, out prev);
+                        _skydiveInjectAttempts[pid] = prev + 1;
+                    }
+                    var succeeded = await Task.Run(() =>
+                    {
+                        var okList = new List<int>();
+                        if (!AppCore.TestPort(10808, 120)) return okList;
+                        foreach (var pid in toInject)
+                        {
+                            if (AppCore.InjectSkydiveProxy(pid)) okList.Add(pid);
+                        }
+                        return okList;
+                    });
+                    foreach (var pid in succeeded)
+                    {
+                        _injectedSkydivePids.Add(pid);
+                    }
+                }
+                finally
+                {
+                    _skydiveInjecting = false;
+                }
+            };
+            _skydiveTimer.Start();
+
             var trayMenu = new ContextMenuStrip();
             var miOpen = trayMenu.Items.Add("Открыть");
             var miProfiles = new ToolStripMenuItem("Профиль");
@@ -10611,6 +10913,7 @@ namespace AntigravityProxyApp
             {
                 if (_trayTimer != null) _trayTimer.Stop();
                 if (_ksTimer != null) _ksTimer.Stop();
+                if (_skydiveTimer != null) _skydiveTimer.Stop();
                 AppCore.ShutdownAll(true);
                 _isExiting = true;
                 notifyIcon.Visible = false;
