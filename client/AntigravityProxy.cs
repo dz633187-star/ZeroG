@@ -3593,7 +3593,19 @@ namespace AntigravityProxyApp
             }
         }
 
-        public static bool TestProxyAlive(string host, string port, string user, string pass, string protocol = "http", int timeoutMs = 4500)
+        private static bool ReadExact(NetworkStream ns, byte[] buf, int count)
+        {
+            int off = 0;
+            while (off < count)
+            {
+                int n = ns.Read(buf, off, count - off);
+                if (n <= 0) return false;
+                off += n;
+            }
+            return true;
+        }
+
+        public static bool TestProxyAlive(string host, string port, string user, string pass, string protocol = "http", int timeoutMs = 7500)
         {
             if (string.IsNullOrEmpty(host)) return false;
             int pt = 8000;
@@ -3619,8 +3631,7 @@ namespace AntigravityProxyApp
                             ns.Write(greet, 0, greet.Length);
 
                             byte[] resp = new byte[2];
-                            int r1 = ns.Read(resp, 0, 2);
-                            if (r1 < 2 || resp[0] != 0x05 || resp[1] == 0xFF) return false;
+                            if (!ReadExact(ns, resp, 2) || resp[0] != 0x05 || resp[1] == 0xFF) return false;
 
                             if (resp[1] == 0x02)
                             {
@@ -3637,15 +3648,14 @@ namespace AntigravityProxyApp
                                 ns.Write(auth, 0, auth.Length);
 
                                 byte[] authResp = new byte[2];
-                                if (ns.Read(authResp, 0, 2) < 2 || authResp[1] != 0x00) return false;
+                                if (!ReadExact(ns, authResp, 2) || authResp[1] != 0x00) return false;
                             }
 
                             // SOCKS5 CONNECT 1.1.1.1:443 to confirm upstream actually routes traffic
                             byte[] req = new byte[] { 0x05, 0x01, 0x00, 0x01, 1, 1, 1, 1, 0x01, 0xBB };
                             ns.Write(req, 0, req.Length);
-                            byte[] cResp = new byte[10];
-                            int r2 = ns.Read(cResp, 0, cResp.Length);
-                            return r2 >= 4 && cResp[0] == 0x05 && cResp[1] == 0x00;
+                            byte[] cResp = new byte[4];
+                            return ReadExact(ns, cResp, 4) && cResp[0] == 0x05 && cResp[1] == 0x00;
                         }
                         else
                         {
@@ -9714,7 +9724,7 @@ namespace AntigravityProxyApp
                             tOk = !AppCore.TunEnabled || AppCore.TestTunActive();
                         }
                         if (!pOk || !tOk) return false;
-                        return AppCore.TestProxyAlive(act.host, act.port, act.user, act.pass, act.NormalizedProtocol(), 4500);
+                        return AppCore.TestProxyAlive(act.host, act.port, act.user, act.pass, act.NormalizedProtocol(), 7500);
                     });
 
                     if (healthy)
@@ -9723,13 +9733,25 @@ namespace AntigravityProxyApp
                         return;
                     }
 
-                    // Immediate confirmation check after 2 seconds before firing failover/lockout
+                    // First confirmation check after 2 seconds
                     await Task.Delay(2000);
-                    bool confirm = await Task.Run(() =>
+                    bool confirm1 = await Task.Run(() =>
                         AppCore.TestPort(10809, 500) &&
                         (!AppCore.TunEnabled || AppCore.TestTunActive()) &&
-                        AppCore.TestProxyAlive(act.host, act.port, act.user, act.pass, act.NormalizedProtocol(), 4500));
-                    if (confirm)
+                        AppCore.TestProxyAlive(act.host, act.port, act.user, act.pass, act.NormalizedProtocol(), 7500));
+                    if (confirm1)
+                    {
+                        _ksFailCount = 0;
+                        return;
+                    }
+
+                    // Second confirmation check after 3 seconds before firing failover/lockout
+                    await Task.Delay(3000);
+                    bool confirm2 = await Task.Run(() =>
+                        AppCore.TestPort(10809, 500) &&
+                        (!AppCore.TunEnabled || AppCore.TestTunActive()) &&
+                        AppCore.TestProxyAlive(act.host, act.port, act.user, act.pass, act.NormalizedProtocol(), 7500));
+                    if (confirm2)
                     {
                         _ksFailCount = 0;
                         return;
@@ -9748,7 +9770,7 @@ namespace AntigravityProxyApp
                                 if (i == _settings.activeProxyIndex) continue;
                                 var cand = _settings.proxies[i];
                                 if (cand == null || string.IsNullOrEmpty(cand.host)) continue;
-                                if (AppCore.TestProxyAlive(cand.host, cand.port, cand.user, cand.pass, cand.NormalizedProtocol(), 4500))
+                                if (AppCore.TestProxyAlive(cand.host, cand.port, cand.user, cand.pass, cand.NormalizedProtocol(), 7500))
                                     return i;
                             }
                             return -1;
@@ -9797,7 +9819,7 @@ namespace AntigravityProxyApp
                 {
                     int recoveredIdx = await Task.Run(() =>
                     {
-                        if (AppCore.TestProxyAlive(act.host, act.port, act.user, act.pass, act.NormalizedProtocol(), 4500))
+                        if (AppCore.TestProxyAlive(act.host, act.port, act.user, act.pass, act.NormalizedProtocol(), 7500))
                             return _settings.activeProxyIndex;
                         if (ks.autoFailover && _settings.proxies != null && _settings.proxies.Count > 1)
                         {
@@ -9806,7 +9828,7 @@ namespace AntigravityProxyApp
                                 if (i == _settings.activeProxyIndex) continue;
                                 var cand = _settings.proxies[i];
                                 if (cand == null || string.IsNullOrEmpty(cand.host)) continue;
-                                if (AppCore.TestProxyAlive(cand.host, cand.port, cand.user, cand.pass, cand.NormalizedProtocol(), 4500))
+                                if (AppCore.TestProxyAlive(cand.host, cand.port, cand.user, cand.pass, cand.NormalizedProtocol(), 7500))
                                     return i;
                             }
                         }

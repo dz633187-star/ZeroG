@@ -12,6 +12,8 @@
 #define MAX_SOCKS 1024
 #define MAX_LOG_SIZE (256 * 1024)
 
+typedef int (WSAAPI *fn_bind)(SOCKET, const struct sockaddr*, int);
+typedef int (WSAAPI *fn_getsockname)(SOCKET, struct sockaddr*, int*);
 typedef int (WSAAPI *fn_connect)(SOCKET, const struct sockaddr*, int);
 typedef int (WSAAPI *fn_WSAConnect)(SOCKET, const struct sockaddr*, int, LPWSABUF, LPWSABUF, LPQOS, LPQOS);
 typedef int (WSAAPI *fn_getpeername)(SOCKET, struct sockaddr*, int*);
@@ -26,6 +28,8 @@ static CRITICAL_SECTION g_logLock;
 static CRITICAL_SECTION g_sockLock;
 static CRITICAL_SECTION g_cfgLock;
 
+static fn_bind        real_bind        = NULL;
+static fn_getsockname real_getsockname = NULL;
 static fn_connect     real_connect     = NULL;
 static fn_WSAConnect  real_WSAConnect  = NULL;
 static fn_getpeername real_getpeername = NULL;
@@ -43,6 +47,9 @@ typedef struct SockEntry {
     BOOL hasPeer;
     struct sockaddr_storage realPeer;
     int realPeerLen;
+    BOOL hasBind;
+    struct sockaddr_storage origBind;
+    int origBindLen;
     BOOL hasUdpAssoc;
     SOCKET udpCtrlSock;
     struct sockaddr_in udpRelayAddr;
@@ -226,6 +233,42 @@ static void SockSetUdpAssoc(SOCKET s, SOCKET ctrlSock, const struct sockaddr_in*
     }
 }
 
+static void SockSaveBind(SOCKET s, const struct sockaddr* addr, int addrLen)
+{
+    SockEntry* e;
+    if (addr == NULL || addrLen <= 0 || addrLen > (int)sizeof(struct sockaddr_storage)) return;
+    EnterCriticalSection(&g_sockLock);
+    e = SockGetOrCreateLocked(s);
+    if (e != NULL) {
+        ZeroMemory(&e->origBind, sizeof(e->origBind));
+        memcpy(&e->origBind, addr, (size_t)addrLen);
+        e->origBindLen = addrLen;
+        e->hasBind = TRUE;
+    }
+    LeaveCriticalSection(&g_sockLock);
+}
+
+static void SockApplyBindIp(SOCKET s, struct sockaddr* addr, int len)
+{
+    SockEntry* e;
+    if (addr == NULL || len <= 0) return;
+    EnterCriticalSection(&g_sockLock);
+    e = SockFindLocked(s);
+    if (e != NULL && e->hasBind && e->origBind.ss_family == addr->sa_family) {
+        if (addr->sa_family == AF_INET && len >= (int)sizeof(struct sockaddr_in)) {
+            struct sockaddr_in* dst = (struct sockaddr_in*)addr;
+            const struct sockaddr_in* src = (const struct sockaddr_in*)&e->origBind;
+            dst->sin_addr = src->sin_addr;
+        } else if (addr->sa_family == AF_INET6 && len >= (int)sizeof(struct sockaddr_in6)) {
+            struct sockaddr_in6* dst6 = (struct sockaddr_in6*)addr;
+            const struct sockaddr_in6* src6 = (const struct sockaddr_in6*)&e->origBind;
+            dst6->sin6_addr = src6->sin6_addr;
+            dst6->sin6_scope_id = src6->sin6_scope_id;
+        }
+    }
+    LeaveCriticalSection(&g_sockLock);
+}
+
 static void SockRemove(SOCKET s)
 {
     SOCKET ctrl = INVALID_SOCKET;
@@ -238,6 +281,7 @@ static void SockRemove(SOCKET s)
         }
         e->inUse = FALSE;
         e->hasPeer = FALSE;
+        e->hasBind = FALSE;
         e->hasUdpAssoc = FALSE;
         e->sock = INVALID_SOCKET;
         e->udpCtrlSock = INVALID_SOCKET;
@@ -437,8 +481,9 @@ static int Socks5ConnectTcp(SOCKET s, const struct sockaddr* target, int targetL
         if (err == WSAEWOULDBLOCK || err == WSAEINPROGRESS) {
             int soErr = 0;
             int soLen = sizeof(soErr);
-            if (WaitFd(s, TRUE, 2000) != 0) {
-                HookLog("TCP %s -> proxy connect timeout", addrStr);
+            if (WaitFd(s, TRUE, 2500) != 0) {
+                getsockopt(s, SOL_SOCKET, SO_ERROR, (char*)&soErr, &soLen);
+                HookLog("TCP %s -> proxy connect fail (SO_ERROR=%d)", addrStr, soErr);
                 WSASetLastError(WSAECONNREFUSED);
                 return SOCKET_ERROR;
             }
@@ -492,7 +537,7 @@ static int Socks5ConnectTcp(SOCKET s, const struct sockaddr* target, int targetL
     }
 
     if (SendAllNb(s, (const char*)req, reqLen, 2000) != 0 ||
-        RecvAllNb(s, (char*)repHdr, 4, 8000) != 0 ||
+        RecvAllNb(s, (char*)repHdr, 4, 12000) != 0 ||
         repHdr[0] != 0x05 || repHdr[1] != 0x00) {
         HookLog("TCP %s -> SOCKS5 CONNECT failed (rep=0x%02X)", addrStr, (unsigned)repHdr[1]);
         WSASetLastError(WSAECONNREFUSED);
@@ -590,6 +635,58 @@ static BOOL EnsureSocks5UdpAssoc(SOCKET s, struct sockaddr_in* outRelay)
     if (outRelay != NULL) *outRelay = relay;
     HookLog("UDP ASSOC OK -> relay 127.0.0.1:%d", (int)ntohs(relay.sin_port));
     return TRUE;
+}
+
+static int WSAAPI hook_bind(SOCKET s, const struct sockaddr* name, int namelen)
+{
+    if (name != NULL && name->sa_family == AF_INET && namelen >= (int)sizeof(struct sockaddr_in)) {
+        const struct sockaddr_in* sin = (const struct sockaddr_in*)name;
+        const unsigned char* b = (const unsigned char*)&sin->sin_addr;
+        if (sin->sin_addr.s_addr != 0 && b[0] != 127) {
+            struct sockaddr_in anyAddr = *sin;
+            char addrStr[96];
+            int r;
+            SockSaveBind(s, name, namelen);
+            anyAddr.sin_addr.s_addr = htonl(INADDR_ANY);
+            FormatAddr(name, namelen, addrStr, sizeof(addrStr));
+            r = real_bind(s, (struct sockaddr*)&anyAddr, sizeof(anyAddr));
+            HookLog("BIND %s -> 0.0.0.0:%d r=%d", addrStr, (int)ntohs(sin->sin_port), r);
+            return r;
+        }
+    } else if (name != NULL && name->sa_family == AF_INET6 && namelen >= (int)sizeof(struct sockaddr_in6)) {
+        const struct sockaddr_in6* sin6 = (const struct sockaddr_in6*)name;
+        const unsigned char* a = (const unsigned char*)&sin6->sin6_addr;
+        BOOL allZero = TRUE;
+        BOOL isLoopback = TRUE;
+        int i;
+        for (i = 0; i < 16; i++) {
+            if (a[i] != 0) allZero = FALSE;
+            if (i < 15 && a[i] != 0) isLoopback = FALSE;
+        }
+        if (a[15] != 1) isLoopback = FALSE;
+        if (!allZero && !isLoopback) {
+            struct sockaddr_in6 any6 = *sin6;
+            char addrStr[96];
+            int r;
+            SockSaveBind(s, name, namelen);
+            ZeroMemory(&any6.sin6_addr, 16);
+            any6.sin6_scope_id = 0;
+            FormatAddr(name, namelen, addrStr, sizeof(addrStr));
+            r = real_bind(s, (struct sockaddr*)&any6, sizeof(any6));
+            HookLog("BIND %s -> [::]:%d r=%d", addrStr, (int)ntohs(sin6->sin6_port), r);
+            return r;
+        }
+    }
+    return real_bind(s, name, namelen);
+}
+
+static int WSAAPI hook_getsockname(SOCKET s, struct sockaddr* name, int* namelen)
+{
+    int r = real_getsockname(s, name, namelen);
+    if (r == 0 && name != NULL && namelen != NULL) {
+        SockApplyBindIp(s, name, *namelen);
+    }
+    return r;
 }
 
 static int WSAAPI hook_connect(SOCKET s, const struct sockaddr* name, int namelen)
@@ -727,6 +824,10 @@ static int WSAAPI hook_sendto(
             relay6.sin6_addr.u.Byte[15] = 1;
             relay6.sin6_port = relay.sin_port;
             r = real_sendto(s, (const char*)pkt, total, flags, (struct sockaddr*)&relay6, sizeof(relay6));
+            if (r == SOCKET_ERROR) err = WSAGetLastError();
+        }
+        if (r == SOCKET_ERROR && err != WSAEWOULDBLOCK) {
+            HookLog("UDP sendto relay err=%d", err);
         }
     }
 
@@ -888,6 +989,8 @@ static BOOL ShouldSkipModule(HMODULE hMod, const char* modPath)
 
 static void* MatchHookTarget(ULONG_PTR fnAddr)
 {
+    if (fnAddr == (ULONG_PTR)real_bind)        return (void*)hook_bind;
+    if (fnAddr == (ULONG_PTR)real_getsockname) return (void*)hook_getsockname;
     if (fnAddr == (ULONG_PTR)real_connect)     return (void*)hook_connect;
     if (fnAddr == (ULONG_PTR)real_WSAConnect)  return (void*)hook_WSAConnect;
     if (fnAddr == (ULONG_PTR)real_getpeername) return (void*)hook_getpeername;
@@ -984,6 +1087,8 @@ static DWORD WINAPI InitHookThread(LPVOID param)
         return 1;
     }
 
+    real_bind        = (fn_bind)GetProcAddress(hWs2, "bind");
+    real_getsockname = (fn_getsockname)GetProcAddress(hWs2, "getsockname");
     real_connect     = (fn_connect)GetProcAddress(hWs2, "connect");
     real_WSAConnect  = (fn_WSAConnect)GetProcAddress(hWs2, "WSAConnect");
     real_getpeername = (fn_getpeername)GetProcAddress(hWs2, "getpeername");
