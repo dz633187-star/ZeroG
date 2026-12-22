@@ -223,6 +223,7 @@ namespace AntigravityProxyApp
         public bool? showPatchCard { get; set; }
         public bool? autoCheckUpdates { get; set; }
         public bool? authBrowserProxy { get; set; }
+        public bool? proxyEnabled { get; set; }
         public KillSwitchSettings killSwitch { get; set; }
 
         public AppSettings()
@@ -235,6 +236,7 @@ namespace AntigravityProxyApp
             showPatchCard = true;
             autoCheckUpdates = true;
             authBrowserProxy = true;
+            proxyEnabled = true;
             killSwitch = new KillSwitchSettings();
         }
     }
@@ -353,7 +355,8 @@ namespace AntigravityProxyApp
         Unknown,
         Ok,
         Warn,
-        Err
+        Err,
+        Disabled
     }
 
     public static class UiDraw
@@ -2157,20 +2160,10 @@ namespace AntigravityProxyApp
             return false;
         }
 
-        private static volatile bool _shutdownDone = false;
-
-        public static void ShutdownAll()
+        public static void StopProxyServices()
         {
-            ShutdownAll(false);
-        }
-
-        public static void ShutdownAll(bool keepStrictKillSwitch)
-        {
-            if (_shutdownDone) return;
-            _shutdownDone = true;
             try
             {
-                bool wasTunActive = TunEnabled || TestTunActive();
                 TunEnabled = false;
                 // 1. Останавливаем PAC-сервер и убираем AutoConfigURL из реестра
                 PacServer.StopAndCleanup();
@@ -2181,8 +2174,9 @@ namespace AntigravityProxyApp
                     SetSystemProxy(false, false);
                 }
 
-                // 3. Очищаем глобальные переменные окружения прокси
+                // 3. Очищаем глобальные переменные окружения прокси и ~/.codex/.env
                 ClearGlobalProxyEnvVars(true);
+                ClearCodexProxyEnv();
 
                 // 4. Завершаем все процессы xray (это также снимает AntigravityTUN и маршруты)
                 for (int attempt = 0; attempt < 2; attempt++)
@@ -2204,6 +2198,30 @@ namespace AntigravityProxyApp
                     if (attempt == 0 && Process.GetProcessesByName("xray").Length > 0)
                         System.Threading.Thread.Sleep(250);
                 }
+
+                Log("StopProxyServices: stopped xray, PAC, sysproxy, env, codex .env");
+            }
+            catch (Exception ex)
+            {
+                Log("StopProxyServices: " + ex.Message);
+            }
+        }
+
+        private static volatile bool _shutdownDone = false;
+
+        public static void ShutdownAll()
+        {
+            ShutdownAll(false);
+        }
+
+        public static void ShutdownAll(bool keepStrictKillSwitch)
+        {
+            if (_shutdownDone) return;
+            _shutdownDone = true;
+            try
+            {
+                bool wasTunActive = TunEnabled || TestTunActive();
+                StopProxyServices();
 
                 // 5. Kill Switch: в строгом режиме оставляем блокировку, иначе чисто снимаем
                 var s = LoadSettings();
@@ -2675,6 +2693,7 @@ namespace AntigravityProxyApp
             }
             if (!s.showPatchCard.HasValue) s.showPatchCard = true;
             if (!s.authBrowserProxy.HasValue) s.authBrowserProxy = true;
+            if (!s.proxyEnabled.HasValue) s.proxyEnabled = true;
             if (s.killSwitch == null) s.killSwitch = new KillSwitchSettings();
             s.killSwitch.mode = s.killSwitch.NormalizedMode();
             if (s.killSwitch.checkIntervalSec < 5) s.killSwitch.checkIntervalSec = 5;
@@ -3378,6 +3397,42 @@ namespace AntigravityProxyApp
             psi.EnvironmentVariables["https_proxy"] = httpProxy;
             psi.EnvironmentVariables["all_proxy"] = httpProxy;
             psi.EnvironmentVariables["no_proxy"] = bypass;
+
+            Process.Start(psi);
+        }
+
+        public static void StartDirect(string fileName, string arguments = "", string workingDir = null)
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = fileName,
+                Arguments = arguments ?? "",
+                UseShellExecute = false
+            };
+
+            if (!string.IsNullOrEmpty(workingDir) && Directory.Exists(workingDir))
+            {
+                psi.WorkingDirectory = workingDir;
+            }
+            else
+            {
+                try
+                {
+                    string dir = Path.GetDirectoryName(fileName);
+                    if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                        psi.WorkingDirectory = dir;
+                }
+                catch { }
+            }
+
+            string[] removeKeys = {
+                "AG_LS_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+                "http_proxy", "https_proxy", "all_proxy", "no_proxy"
+            };
+            foreach (var k in removeKeys)
+            {
+                try { if (psi.EnvironmentVariables.ContainsKey(k)) psi.EnvironmentVariables.Remove(k); } catch { }
+            }
 
             Process.Start(psi);
         }
@@ -4560,6 +4615,53 @@ namespace AntigravityProxyApp
             }
         }
 
+        public static void ClearCodexProxyEnv()
+        {
+            try
+            {
+                string userDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                string envPath = Path.Combine(Path.Combine(userDir, ".codex"), ".env");
+                if (!File.Exists(envPath)) return;
+
+                var keepLines = new List<string>();
+                bool changed = false;
+                foreach (var raw in File.ReadAllLines(envPath))
+                {
+                    string t = raw.TrimStart();
+                    if (t.StartsWith("HTTP_PROXY=", StringComparison.OrdinalIgnoreCase) ||
+                        t.StartsWith("HTTPS_PROXY=", StringComparison.OrdinalIgnoreCase) ||
+                        t.StartsWith("ALL_PROXY=", StringComparison.OrdinalIgnoreCase) ||
+                        t.StartsWith("NO_PROXY=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        changed = true;
+                        continue;
+                    }
+                    keepLines.Add(raw);
+                }
+
+                if (!changed) return;
+
+                bool hasAny = false;
+                foreach (var l in keepLines)
+                {
+                    if (!string.IsNullOrWhiteSpace(l)) { hasAny = true; break; }
+                }
+                if (!hasAny)
+                {
+                    File.Delete(envPath);
+                }
+                else
+                {
+                    File.WriteAllText(envPath, string.Join("\r\n", keepLines.ToArray()) + "\r\n", new UTF8Encoding(false));
+                }
+                Log("ClearCodexProxyEnv: cleaned " + envPath);
+            }
+            catch (Exception ex)
+            {
+                Log("ClearCodexProxyEnv: " + ex.Message);
+            }
+        }
+
         public static string FindCodexPackageRoot()
         {
             try
@@ -5005,6 +5107,7 @@ namespace AntigravityProxyApp
 
             // 1. Xray
             sb.AppendLine("--- Xray-core ---");
+            sb.AppendLine("Proxy Mode: " + ((settings == null || settings.proxyEnabled != false) ? "ENABLED" : "DISABLED (Direct mode)"));
             string xrayPath = FindXrayExe();
             sb.AppendLine("xray.exe: " + (string.IsNullOrEmpty(xrayPath) ? "NOT FOUND" : xrayPath));
             if (!string.IsNullOrEmpty(xrayPath) && File.Exists(xrayPath))
@@ -6248,7 +6351,7 @@ namespace AntigravityProxyApp
         private UiCard cardNode, cardLaunch, cardSys;
         private UiStatusDot dotNode;
         private Label lblStatus, lblDetail, lblNodeMeta, lblLaunchTitle;
-        private UiButton btnStatus, btnSpeed, btnAutoProxy, btnCustomizeHome;
+        private UiButton btnStatus, btnSpeed, btnAutoProxy, btnCustomizeHome, btnProxyToggle;
         private UiComboBox cbActiveProxy;
         private List<UiButton> _homeActionButtons = new List<UiButton>();
         private UiStatusDot dotPatch;
@@ -6297,16 +6400,18 @@ namespace AntigravityProxyApp
         private bool _applyKsOnStart = false;
         private bool _unlockKsOnStart = false;
         private bool _launchSkydiveOnStart = false;
+        private bool _disableProxyOnStart = false;
         private Func<Task> _toggleVpnModeAction;
         private bool _skipShutdownOnExit = false;
 
-        public MainForm(bool enableTunOnStart = false, bool startMinimized = false, bool applyKsOnStart = false, bool unlockKsOnStart = false, bool launchSkydiveOnStart = false)
+        public MainForm(bool enableTunOnStart = false, bool startMinimized = false, bool applyKsOnStart = false, bool unlockKsOnStart = false, bool launchSkydiveOnStart = false, bool disableProxyOnStart = false)
         {
             if (enableTunOnStart) AppCore.TunEnabled = true;
             _startMinimized = startMinimized;
             _applyKsOnStart = applyKsOnStart;
             _unlockKsOnStart = unlockKsOnStart;
             _launchSkydiveOnStart = launchSkydiveOnStart;
+            _disableProxyOnStart = disableProxyOnStart;
             Text = "ZeroG";
             ClientSize = new Size(736, 540);
             StartPosition = FormStartPosition.CenterScreen;
@@ -6360,26 +6465,49 @@ namespace AntigravityProxyApp
                 }
 
                 UpdatePatch();
-                await Task.Run(() =>
+                if (_disableProxyOnStart)
                 {
-                    if (!AppCore.TestSystemProxy()) AppCore.ClearGlobalProxyEnvVars(true);
-                    EnsureActiveProxySynced();
-                    PacServer.SyncState(_settings.authBrowserProxy != false);
-
-                    if (!_unlockKsOnStart && (_applyKsOnStart || (_settings.killSwitch != null && _settings.killSwitch.enabled)))
+                    _disableProxyOnStart = false;
+                    _settings.proxyEnabled = false;
+                    if (_settings.killSwitch == null) _settings.killSwitch = new KillSwitchSettings();
+                    _settings.killSwitch.enabled = false;
+                    _ksFailCount = 0;
+                    AppCore.SaveSettings(_settings);
+                    if (chkKsEnabled != null) chkKsEnabled.Checked = false;
+                    await Task.Run(() =>
                     {
-                        if (_settings.killSwitch != null && !_settings.killSwitch.enabled && _applyKsOnStart)
+                        if (AppCore.IsRunAsAdmin()) KillSwitchManager.Disarm();
+                        AppCore.StopProxyServices();
+                    });
+                }
+                else if (!IsProxyEnabled())
+                {
+                    await Task.Run(() => AppCore.StopProxyServices());
+                }
+                else
+                {
+                    await Task.Run(() =>
+                    {
+                        if (!AppCore.TestSystemProxy()) AppCore.ClearGlobalProxyEnvVars(true);
+                        EnsureActiveProxySynced();
+                        PacServer.SyncState(_settings.authBrowserProxy != false);
+
+                        if (!_unlockKsOnStart && (_applyKsOnStart || (_settings.killSwitch != null && _settings.killSwitch.enabled)))
                         {
-                            _settings.killSwitch.enabled = true;
-                            AppCore.SaveSettings(_settings);
+                            if (_settings.killSwitch != null && !_settings.killSwitch.enabled && _applyKsOnStart)
+                            {
+                                _settings.killSwitch.enabled = true;
+                                AppCore.SaveSettings(_settings);
+                            }
+                            if (AppCore.IsRunAsAdmin())
+                            {
+                                KillSwitchManager.Apply(_settings, GetActiveProxy(), AppCore.TunEnabled && AppCore.TestTunActive(), false);
+                            }
                         }
-                        if (AppCore.IsRunAsAdmin())
-                        {
-                            KillSwitchManager.Apply(_settings, GetActiveProxy(), AppCore.TunEnabled && AppCore.TestTunActive(), false);
-                        }
-                    }
-                });
+                    });
+                }
                 InitKillSwitchTimer();
+                UpdateProxyToggleButton();
                 UpdateVpnModeButton();
                 UpdateKillSwitchUI();
                 UpdateStatusAsync();
@@ -6551,11 +6679,13 @@ namespace AntigravityProxyApp
             pnlHome.Controls.Add(cardNode);
 
             dotNode = new UiStatusDot { Location = new Point(16, 17), Size = new Size(14, 14) };
-            lblStatus = new Label { Text = "Проверка узла…", Location = new Point(36, 14), Size = new Size(448, 22), Font = new Font("Segoe UI Semibold", 10.5f) };
+            lblStatus = new Label { Text = "Проверка узла…", Location = new Point(36, 14), Size = new Size(328, 22), Font = new Font("Segoe UI Semibold", 10.5f) };
+            btnProxyToggle = new UiButton { Text = "Прокси: вкл", Location = new Point(372, 11), Size = new Size(116, 26), Radius = 7, Font = new Font("Segoe UI Semibold", 8.5f) };
             lblDetail = new Label { Text = "", Location = new Point(18, 42), Size = new Size(468, 20), Font = new Font("Consolas", 8.75f) };
             lblNodeMeta = new Label { Text = "", Location = new Point(18, 63), Size = new Size(468, 18), Font = new Font("Segoe UI", 8.25f) };
             cardNode.Controls.Add(dotNode);
             cardNode.Controls.Add(lblStatus);
+            cardNode.Controls.Add(btnProxyToggle);
             cardNode.Controls.Add(lblDetail);
             cardNode.Controls.Add(lblNodeMeta);
 
@@ -7793,7 +7923,7 @@ namespace AntigravityProxyApp
                 {
                     if (!string.IsNullOrEmpty(px.host)) { hasHost = true; break; }
                 }
-                if (!hasHost)
+                if (!hasHost && IsProxyEnabled())
                 {
                     lblSetNote.Text = "Укажите адрес сервера хотя бы для одного профиля.";
                     lblSetNote.ForeColor = _p.err;
@@ -7811,7 +7941,11 @@ namespace AntigravityProxyApp
                 RefreshProxyComboBox();
                 SwitchTab(_returnTab);
 
-                if (string.IsNullOrEmpty(AppCore.FindXrayExe()))
+                if (!IsProxyEnabled())
+                {
+                    UpdateStatusAsync();
+                }
+                else if (string.IsNullOrEmpty(AppCore.FindXrayExe()))
                 {
                     await EnsureXrayInstalledAndStartAsync();
                 }
@@ -8005,8 +8139,15 @@ namespace AntigravityProxyApp
                 }
             };
 
+            btnProxyToggle.Click += async (s, e) => await ToggleProxyEnabledAction();
+
             btnStatus.Click += async (s, e) =>
             {
+                if (!IsProxyEnabled())
+                {
+                    UpdateStatusAsync();
+                    return;
+                }
                 if (string.IsNullOrEmpty(AppCore.FindXrayExe()))
                 {
                     await EnsureXrayInstalledAndStartAsync();
@@ -8019,6 +8160,13 @@ namespace AntigravityProxyApp
 
             btnSpeed.Click += async (s, e) =>
             {
+                if (!IsProxyEnabled())
+                {
+                    lblStatus.Text = "Прокси отключён (прямой режим)";
+                    lblStatus.ForeColor = _p.muted;
+                    dotNode.DotColor = _p.muted;
+                    return;
+                }
                 if (!AppCore.TestPort(10809))
                 {
                     lblStatus.Text = "Прокси не запущен";
@@ -8362,10 +8510,18 @@ namespace AntigravityProxyApp
                 {
                     try
                     {
-                        if (!AppCore.TestPort(10809)) AppCore.RestartXray();
                         string agArgs = AppCore.GetAntigravityLaunchArgs(app);
-                        AppCore.Log("CustomBypass relaunch: " + app + (string.IsNullOrEmpty(agArgs) ? "" : (" " + agArgs)));
-                        AppCore.StartWithProxyEnv(app, agArgs);
+                        if (IsProxyEnabled())
+                        {
+                            if (!AppCore.TestPort(10809)) AppCore.RestartXray();
+                            AppCore.Log("CustomBypass relaunch: " + app + (string.IsNullOrEmpty(agArgs) ? "" : (" " + agArgs)));
+                            AppCore.StartWithProxyEnv(app, agArgs);
+                        }
+                        else
+                        {
+                            AppCore.Log("CustomBypass relaunch (direct): " + app + (string.IsNullOrEmpty(agArgs) ? "" : (" " + agArgs)));
+                            AppCore.StartDirect(app, agArgs);
+                        }
                     }
                     catch (Exception ex) { AppCore.Log("CustomBypass relaunch: " + ex.Message); }
                 }
@@ -8374,11 +8530,19 @@ namespace AntigravityProxyApp
             btnPatch.Click += (s, e) => runPatcherAction();
             btnSrvPatch.Click += (s, e) => runPatcherAction();
 
-            Action toggleSysProxyAction = () =>
+            Action toggleSysProxyAction = async () =>
             {
                 bool current = AppCore.TestSystemProxy();
-                AppCore.SetSystemProxy(!current, _settings.authBrowserProxy != false);
+                if (!current && !IsProxyEnabled())
+                {
+                    _settings.proxyEnabled = true;
+                    AppCore.SaveSettings(_settings);
+                    UpdateProxyToggleButton();
+                    await Task.Run(() => EnsureActiveProxySynced());
+                }
+                AppCore.SetSystemProxy(!current, _settings.authBrowserProxy != false && IsProxyEnabled());
                 UpdateSysProxyButton();
+                UpdateStatusAsync();
                 if (_activeTab == 2) RefreshServicesAsync();
             };
 
@@ -8396,6 +8560,12 @@ namespace AntigravityProxyApp
 
                 if (!AppCore.TunEnabled)
                 {
+                    if (!IsProxyEnabled())
+                    {
+                        _settings.proxyEnabled = true;
+                        AppCore.SaveSettings(_settings);
+                        UpdateProxyToggleButton();
+                    }
                     if (!AppCore.IsRunAsAdmin())
                     {
                         ElevateAndRestart("--enable-tun");
@@ -8474,7 +8644,7 @@ namespace AntigravityProxyApp
                 bool next = !(_settings.authBrowserProxy != false);
                 _settings.authBrowserProxy = next;
                 AppCore.SaveSettings(_settings);
-                PacServer.SyncState(next);
+                PacServer.SyncState(next && IsProxyEnabled());
                 RefreshServicesAsync();
             };
 
@@ -8595,6 +8765,11 @@ namespace AntigravityProxyApp
 
             btnSrvRestartXray.Click += async (s, e) =>
             {
+                if (!IsProxyEnabled())
+                {
+                    await ToggleProxyEnabledAction(true);
+                    return;
+                }
                 if (string.IsNullOrEmpty(AppCore.FindXrayExe()))
                 {
                     await EnsureXrayInstalledAndStartAsync();
@@ -8753,6 +8928,7 @@ namespace AntigravityProxyApp
         private async void ExecuteHomeButton(HomeButtonItem item)
         {
             if (item == null) return;
+            bool useProxy = IsProxyEnabled();
             switch (item.id)
             {
                 case "antigravity":
@@ -8766,7 +8942,7 @@ namespace AntigravityProxyApp
                         }
                         await Task.Run(() =>
                         {
-                            if (!AppCore.TestPort(10809)) AppCore.RestartXray();
+                            if (useProxy && !AppCore.TestPort(10809)) AppCore.RestartXray();
                             foreach (var p in Process.GetProcessesByName("Antigravity"))
                             {
                                 try { p.Kill(); } catch { }
@@ -8774,8 +8950,16 @@ namespace AntigravityProxyApp
                         });
                         await Task.Delay(700);
                         string agArgs = AppCore.GetAntigravityLaunchArgs(app);
-                        AppCore.Log("Launch Antigravity: " + app + (string.IsNullOrEmpty(agArgs) ? "" : (" " + agArgs)));
-                        AppCore.StartWithProxyEnv(app, agArgs);
+                        if (useProxy)
+                        {
+                            AppCore.Log("Launch Antigravity: " + app + (string.IsNullOrEmpty(agArgs) ? "" : (" " + agArgs)));
+                            AppCore.StartWithProxyEnv(app, agArgs);
+                        }
+                        else
+                        {
+                            AppCore.Log("Launch Antigravity (direct): " + app + (string.IsNullOrEmpty(agArgs) ? "" : (" " + agArgs)));
+                            AppCore.StartDirect(app, agArgs);
+                        }
                         UpdateStatusAsync();
                     }
                     catch (Exception ex)
@@ -8794,10 +8978,18 @@ namespace AntigravityProxyApp
                             MessageBox.Show("Chrome или Edge не найден.", "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Information);
                             return;
                         }
-                        if (!AppCore.TestPort(10809)) AppCore.RestartXray();
                         if (!Directory.Exists(AppCore.BrowserProfile)) Directory.CreateDirectory(AppCore.BrowserProfile);
-                        string args = string.Format("--proxy-server=http://127.0.0.1:10809 --proxy-bypass-list=\"<local>;localhost;127.0.0.1;::1;{0}\" --user-data-dir=\"{1}\" --no-first-run --no-default-browser-check https://aistudio.google.com/", Environment.MachineName, AppCore.BrowserProfile);
-                        Process.Start(browser, args);
+                        if (useProxy)
+                        {
+                            if (!AppCore.TestPort(10809)) AppCore.RestartXray();
+                            string args = string.Format("--proxy-server=http://127.0.0.1:10809 --proxy-bypass-list=\"<local>;localhost;127.0.0.1;::1;{0}\" --user-data-dir=\"{1}\" --no-first-run --no-default-browser-check https://aistudio.google.com/", Environment.MachineName, AppCore.BrowserProfile);
+                            Process.Start(browser, args);
+                        }
+                        else
+                        {
+                            string args = string.Format("--user-data-dir=\"{0}\" --no-first-run --no-default-browser-check https://aistudio.google.com/", AppCore.BrowserProfile);
+                            AppCore.StartDirect(browser, args);
+                        }
                     }
                     catch (Exception ex)
                     {
@@ -8814,10 +9006,18 @@ namespace AntigravityProxyApp
                             MessageBox.Show("Chrome или Edge не найден.", "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Information);
                             return;
                         }
-                        if (!AppCore.TestPort(10809)) AppCore.RestartXray();
                         if (!Directory.Exists(AppCore.BrowserProfile)) Directory.CreateDirectory(AppCore.BrowserProfile);
-                        string args = string.Format("--proxy-server=http://127.0.0.1:10809 --proxy-bypass-list=\"<local>;localhost;127.0.0.1;::1;{0}\" --user-data-dir=\"{1}\" --no-first-run --no-default-browser-check https://chatgpt.com/", Environment.MachineName, AppCore.BrowserProfile);
-                        Process.Start(browser, args);
+                        if (useProxy)
+                        {
+                            if (!AppCore.TestPort(10809)) AppCore.RestartXray();
+                            string args = string.Format("--proxy-server=http://127.0.0.1:10809 --proxy-bypass-list=\"<local>;localhost;127.0.0.1;::1;{0}\" --user-data-dir=\"{1}\" --no-first-run --no-default-browser-check https://chatgpt.com/", Environment.MachineName, AppCore.BrowserProfile);
+                            Process.Start(browser, args);
+                        }
+                        else
+                        {
+                            string args = string.Format("--user-data-dir=\"{0}\" --no-first-run --no-default-browser-check https://chatgpt.com/", AppCore.BrowserProfile);
+                            AppCore.StartDirect(browser, args);
+                        }
                     }
                     catch (Exception ex)
                     {
@@ -8828,7 +9028,6 @@ namespace AntigravityProxyApp
                 case "codex":
                     try
                     {
-                        if (!AppCore.TestPort(10809)) AppCore.RestartXray();
                         string codex = AppCore.FindCodexApp();
                         if (string.IsNullOrEmpty(codex))
                         {
@@ -8839,6 +9038,34 @@ namespace AntigravityProxyApp
                         var existingCodex = Process.GetProcessesByName("codex");
                         var existingSkydive = Process.GetProcessesByName("Skydive");
                         var existingCua = Process.GetProcessesByName("codex-computer-use-swift");
+                        if (!useProxy)
+                        {
+                            if (existing.Length > 0)
+                            {
+                                bool runningWithProxy = await Task.Run(() => AppCore.IsCodexRunningWithProxy());
+                                if (runningWithProxy)
+                                {
+                                    var dr = MessageBox.Show(
+                                        "Codex / ChatGPT сейчас запущен с параметрами прокси.\r\n\r\nЗакрыть текущие процессы и перезапустить напрямую (без прокси)?",
+                                        "Запуск Codex без прокси",
+                                        MessageBoxButtons.YesNo,
+                                        MessageBoxIcon.Question);
+                                    if (dr == DialogResult.Yes)
+                                    {
+                                        foreach (var pr in existingSkydive) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
+                                        foreach (var pr in existing) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
+                                        foreach (var pr in existingCodex) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
+                                        foreach (var pr in existingCua) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
+                                        System.Threading.Thread.Sleep(500);
+                                    }
+                                }
+                            }
+                            AppCore.ClearCodexProxyEnv();
+                            AppCore.Log("Launch Codex (direct): " + codex);
+                            AppCore.StartDirect(codex, "", Path.GetDirectoryName(codex));
+                            return;
+                        }
+                        if (!AppCore.TestPort(10809)) AppCore.RestartXray();
                         if (existing.Length > 0 || existingCodex.Length > 0 || existingSkydive.Length > 0)
                         {
                             var dr = MessageBox.Show(
@@ -8869,7 +9096,6 @@ namespace AntigravityProxyApp
                 case "skydive":
                     try
                     {
-                        if (!AppCore.TestPort(10809) || !AppCore.TestPort(10808)) AppCore.RestartXray();
                         string codex = AppCore.FindCodexApp();
                         string skydive = AppCore.FindSkydiveApp();
                         if (string.IsNullOrEmpty(codex) && string.IsNullOrEmpty(skydive))
@@ -8878,6 +9104,63 @@ namespace AntigravityProxyApp
                             return;
                         }
 
+                        if (!useProxy)
+                        {
+                            AppCore.ClearCodexProxyEnv();
+                            bool killedHooked = false;
+                            foreach (var pr in Process.GetProcessesByName("Skydive"))
+                            {
+                                try
+                                {
+                                    if (_injectedSkydivePids.Contains(pr.Id))
+                                    {
+                                        pr.Kill();
+                                        pr.WaitForExit(1500);
+                                        killedHooked = true;
+                                    }
+                                }
+                                catch { }
+                            }
+                            if (killedHooked)
+                            {
+                                _injectedSkydivePids.Clear();
+                                System.Threading.Thread.Sleep(300);
+                            }
+                            var chatProcs = Process.GetProcessesByName("ChatGPT");
+                            if (chatProcs.Length > 0)
+                            {
+                                bool runningWithProxy = await Task.Run(() => AppCore.IsCodexRunningWithProxy());
+                                if (runningWithProxy)
+                                {
+                                    var dr = MessageBox.Show(
+                                        "ChatGPT / Codex сейчас запущен с параметрами прокси.\r\n\r\nЗакрыть текущие процессы (ChatGPT, Skydive, Codex) и перезапустить напрямую (без прокси)?",
+                                        "Запуск Skydive без прокси",
+                                        MessageBoxButtons.YesNo,
+                                        MessageBoxIcon.Question);
+                                    if (dr == DialogResult.Yes)
+                                    {
+                                        foreach (var pr in Process.GetProcessesByName("Skydive")) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
+                                        foreach (var pr in chatProcs) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
+                                        foreach (var pr in Process.GetProcessesByName("codex")) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
+                                        foreach (var pr in Process.GetProcessesByName("codex-computer-use-swift")) { try { pr.Kill(); pr.WaitForExit(1500); } catch { } }
+                                        System.Threading.Thread.Sleep(500);
+                                    }
+                                }
+                            }
+                            if (!string.IsNullOrEmpty(codex))
+                            {
+                                AppCore.Log("Launch Skydive via Codex (direct): " + codex + " --open-skydive");
+                                AppCore.StartDirect(codex, "--open-skydive", Path.GetDirectoryName(codex));
+                            }
+                            else
+                            {
+                                AppCore.Log("Launch Skydive direct (no proxy): " + skydive);
+                                AppCore.StartDirect(skydive, "", Path.GetDirectoryName(skydive));
+                            }
+                            return;
+                        }
+
+                        if (!AppCore.TestPort(10809) || !AppCore.TestPort(10808)) AppCore.RestartXray();
                         var actP = GetActiveProxy();
                         if (actP != null) AppCore.SyncSkydiveHookConfig(actP.NormalizedProtocol());
                         AppCore.EnsureSkydiveProxyDll();
@@ -8949,8 +9232,16 @@ namespace AntigravityProxyApp
                 case "telegram":
                     try
                     {
-                        if (!AppCore.TestPort(10809) || !AppCore.TestPort(10808)) AppCore.RestartXray();
                         string tg = AppCore.FindTelegramApp();
+                        if (!useProxy)
+                        {
+                            if (!string.IsNullOrEmpty(tg))
+                                AppCore.StartDirect(tg, "", Path.GetDirectoryName(tg));
+                            else
+                                MessageBox.Show("Telegram Desktop не найден.", "ZeroG", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            return;
+                        }
+                        if (!AppCore.TestPort(10809) || !AppCore.TestPort(10808)) AppCore.RestartXray();
                         string proxyUrl = "tg://socks?server=127.0.0.1&port=10808";
                         if (!string.IsNullOrEmpty(tg))
                             AppCore.StartWithProxyEnv(tg, "-- \"" + proxyUrl + "\"", Path.GetDirectoryName(tg));
@@ -8972,8 +9263,15 @@ namespace AntigravityProxyApp
                             MessageBox.Show("OpenCode GUI не найден.", "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Information);
                             return;
                         }
-                        if (!AppCore.TestPort(10809)) AppCore.RestartXray();
-                        AppCore.StartWithProxyEnv(oc);
+                        if (useProxy)
+                        {
+                            if (!AppCore.TestPort(10809)) AppCore.RestartXray();
+                            AppCore.StartWithProxyEnv(oc);
+                        }
+                        else
+                        {
+                            AppCore.StartDirect(oc);
+                        }
                     }
                     catch (Exception ex)
                     {
@@ -8990,8 +9288,15 @@ namespace AntigravityProxyApp
                             MessageBox.Show("OpenCode CLI не найден.", "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Information);
                             return;
                         }
-                        if (!AppCore.TestPort(10809)) AppCore.RestartXray();
-                        AppCore.StartWithProxyEnv("powershell.exe", "-NoExit -NoProfile -Command \"& '" + oc + "'\"");
+                        if (useProxy)
+                        {
+                            if (!AppCore.TestPort(10809)) AppCore.RestartXray();
+                            AppCore.StartWithProxyEnv("powershell.exe", "-NoExit -NoProfile -Command \"& '" + oc + "'\"");
+                        }
+                        else
+                        {
+                            AppCore.StartDirect("powershell.exe", "-NoExit -NoProfile -Command \"& '" + oc + "'\"");
+                        }
                     }
                     catch (Exception ex)
                     {
@@ -9019,7 +9324,8 @@ namespace AntigravityProxyApp
             }
             try
             {
-                if (!AppCore.TestPort(10809)) AppCore.RestartXray();
+                bool useProxy = IsProxyEnabled();
+                if (useProxy && !AppCore.TestPort(10809)) AppCore.RestartXray();
                 string finalArgs = args ?? "";
                 if (chromiumFlag)
                 {
@@ -9028,31 +9334,39 @@ namespace AntigravityProxyApp
                         ? AppCore.BrowserProfile
                         : Path.Combine(AppCore.AppRoot, "BrowserProfiles", exeName);
                     if (!Directory.Exists(profDir)) Directory.CreateDirectory(profDir);
-                    string flag = string.Format(
-                        "--proxy-server=http://127.0.0.1:10809 --proxy-bypass-list=\"<local>;localhost;127.0.0.1;::1;{0}\" --user-data-dir=\"{1}\" --no-first-run --no-default-browser-check",
-                        Environment.MachineName, profDir);
+                    string flag = useProxy
+                        ? string.Format(
+                            "--proxy-server=http://127.0.0.1:10809 --proxy-bypass-list=\"<local>;localhost;127.0.0.1;::1;{0}\" --user-data-dir=\"{1}\" --no-first-run --no-default-browser-check",
+                            Environment.MachineName, profDir)
+                        : string.Format(
+                            "--user-data-dir=\"{0}\" --no-first-run --no-default-browser-check",
+                            profDir);
                     finalArgs = string.IsNullOrEmpty(finalArgs) ? flag : (flag + " " + finalArgs);
                 }
                 else if (string.Equals(Path.GetFileName(path), "firefox.exe", StringComparison.OrdinalIgnoreCase))
                 {
                     string ffProf = Path.Combine(AppCore.AppRoot, "BrowserProfiles", "firefox");
                     if (!Directory.Exists(ffProf)) Directory.CreateDirectory(ffProf);
-                    string userJs =
-                        "user_pref(\"network.proxy.type\", 1);\r\n" +
-                        "user_pref(\"network.proxy.http\", \"127.0.0.1\");\r\n" +
-                        "user_pref(\"network.proxy.http_port\", 10809);\r\n" +
-                        "user_pref(\"network.proxy.ssl\", \"127.0.0.1\");\r\n" +
-                        "user_pref(\"network.proxy.ssl_port\", 10809);\r\n" +
-                        "user_pref(\"network.proxy.socks\", \"127.0.0.1\");\r\n" +
-                        "user_pref(\"network.proxy.socks_port\", 10808);\r\n" +
-                        "user_pref(\"network.proxy.socks_version\", 5);\r\n" +
-                        "user_pref(\"network.proxy.socks_remote_dns\", true);\r\n";
+                    string userJs = useProxy
+                        ? "user_pref(\"network.proxy.type\", 1);\r\n" +
+                          "user_pref(\"network.proxy.http\", \"127.0.0.1\");\r\n" +
+                          "user_pref(\"network.proxy.http_port\", 10809);\r\n" +
+                          "user_pref(\"network.proxy.ssl\", \"127.0.0.1\");\r\n" +
+                          "user_pref(\"network.proxy.ssl_port\", 10809);\r\n" +
+                          "user_pref(\"network.proxy.socks\", \"127.0.0.1\");\r\n" +
+                          "user_pref(\"network.proxy.socks_port\", 10808);\r\n" +
+                          "user_pref(\"network.proxy.socks_version\", 5);\r\n" +
+                          "user_pref(\"network.proxy.socks_remote_dns\", true);\r\n"
+                        : "user_pref(\"network.proxy.type\", 0);\r\n";
                     File.WriteAllText(Path.Combine(ffProf, "user.js"), userJs, new UTF8Encoding(false));
                     string flag = string.Format("-no-remote -profile \"{0}\"", ffProf);
                     finalArgs = string.IsNullOrEmpty(finalArgs) ? flag : (flag + " " + finalArgs);
                 }
-                AppCore.StartWithProxyEnv(path, finalArgs, Path.GetDirectoryName(path));
-                lblRunFeedback.Text = "Запущено: " + Path.GetFileName(path);
+                if (useProxy)
+                    AppCore.StartWithProxyEnv(path, finalArgs, Path.GetDirectoryName(path));
+                else
+                    AppCore.StartDirect(path, finalArgs, Path.GetDirectoryName(path));
+                lblRunFeedback.Text = (useProxy ? "Запущено: " : "Запущено (без прокси): ") + Path.GetFileName(path);
                 lblRunFeedback.ForeColor = _p.ok;
             }
             catch (Exception ex)
@@ -9577,6 +9891,7 @@ namespace AntigravityProxyApp
 
             StyleTabs();
             StyleSettingsSubTabs();
+            UpdateProxyToggleButton();
             UpdateSysProxyButton();
             UpdateVpnModeButton();
             UpdateKillSwitchUI();
@@ -9660,19 +9975,30 @@ namespace AntigravityProxyApp
 
             ks.enabled = next;
             _ksFailCount = 0;
+            if (next && !IsProxyEnabled())
+            {
+                _settings.proxyEnabled = true;
+                UpdateProxyToggleButton();
+            }
             AppCore.SaveSettings(_settings);
             if (chkKsEnabled != null) chkKsEnabled.Checked = next;
 
             await Task.Run(() =>
             {
                 if (next)
+                {
+                    EnsureActiveProxySynced();
                     KillSwitchManager.Apply(_settings, GetActiveProxy(), AppCore.TunEnabled && AppCore.TestTunActive(), false);
+                }
                 else
+                {
                     KillSwitchManager.Disarm();
+                }
             });
 
             InitKillSwitchTimer();
             UpdateKillSwitchUI();
+            UpdateStatusAsync();
             if (_activeTab == 2) RefreshServicesAsync();
         }
 
@@ -9997,6 +10323,92 @@ namespace AntigravityProxyApp
             }
         }
 
+        private bool IsProxyEnabled()
+        {
+            return _settings == null || _settings.proxyEnabled != false;
+        }
+
+        private void UpdateProxyToggleButton()
+        {
+            if (btnProxyToggle == null) return;
+            bool on = IsProxyEnabled();
+            btnProxyToggle.Text = on ? "Прокси: вкл" : "Прокси: выкл";
+            if (on)
+            {
+                StylePrimaryButton(btnProxyToggle);
+                btnProxyToggle.DotColor = Color.White;
+            }
+            else
+            {
+                StyleSecondaryButton(btnProxyToggle);
+                btnProxyToggle.DotColor = _p.muted;
+            }
+            btnProxyToggle.Invalidate();
+        }
+
+        private async Task ToggleProxyEnabledAction(bool? forceState = null)
+        {
+            bool next = forceState.HasValue ? forceState.Value : !IsProxyEnabled();
+            if (!next)
+            {
+                bool needDisarm = (_settings.killSwitch != null && _settings.killSwitch.enabled) || KillSwitchManager.HasLingeringLock();
+                if (needDisarm && !AppCore.IsRunAsAdmin())
+                {
+                    _settings.proxyEnabled = false;
+                    if (_settings.killSwitch != null) _settings.killSwitch.enabled = false;
+                    AppCore.SaveSettings(_settings);
+                    ElevateAndRestart("--disable-proxy");
+                    return;
+                }
+
+                if (btnProxyToggle != null) btnProxyToggle.Enabled = false;
+                _settings.proxyEnabled = false;
+                if (_settings.killSwitch != null) _settings.killSwitch.enabled = false;
+                _ksFailCount = 0;
+                AppCore.SaveSettings(_settings);
+                if (chkKsEnabled != null) chkKsEnabled.Checked = false;
+
+                await Task.Run(() =>
+                {
+                    if (AppCore.IsRunAsAdmin()) KillSwitchManager.Disarm();
+                    AppCore.StopProxyServices();
+                });
+
+                _injectedSkydivePids.Clear();
+                _skydiveInjectAttempts.Clear();
+                if (btnProxyToggle != null) btnProxyToggle.Enabled = true;
+            }
+            else
+            {
+                if (btnProxyToggle != null) btnProxyToggle.Enabled = false;
+                _settings.proxyEnabled = true;
+                AppCore.SaveSettings(_settings);
+
+                if (string.IsNullOrEmpty(AppCore.FindXrayExe()))
+                {
+                    if (btnProxyToggle != null) btnProxyToggle.Enabled = true;
+                    UpdateProxyToggleButton();
+                    await EnsureXrayInstalledAndStartAsync();
+                    return;
+                }
+
+                await Task.Run(() =>
+                {
+                    EnsureActiveProxySynced();
+                    PacServer.SyncState(_settings.authBrowserProxy != false);
+                });
+                if (btnProxyToggle != null) btnProxyToggle.Enabled = true;
+            }
+
+            InitKillSwitchTimer();
+            UpdateProxyToggleButton();
+            UpdateSysProxyButton();
+            UpdateVpnModeButton();
+            UpdateKillSwitchUI();
+            UpdateStatusAsync();
+            if (_activeTab == 2) RefreshServicesAsync();
+        }
+
         private void UpdateSysProxyButton()
         {
             bool on = AppCore.TestSystemProxy();
@@ -10104,6 +10516,12 @@ namespace AntigravityProxyApp
             if (newIdx < 0 || newIdx >= _settings.proxies.Count) return;
             _settings.activeProxyIndex = newIdx;
             AppCore.SaveSettings(_settings);
+
+            if (!IsProxyEnabled())
+            {
+                UpdateStatusAsync();
+                return;
+            }
 
             var p = _settings.proxies[newIdx];
             if (p != null && !string.IsNullOrEmpty(p.host))
@@ -10213,6 +10631,22 @@ namespace AntigravityProxyApp
                 lblDetail.Text = "Ожидание восстановления прокси или нажмите «Разблокировать»";
                 lblNodeMeta.Text = string.Format("{0} ({1} · {2})", proxyName, proto, where);
                 UpdateTrayIcon(TrayStatus.Err, "ZeroG — Kill Switch БЛОКИРОВКА");
+                return;
+            }
+
+            if (!IsProxyEnabled())
+            {
+                lblStatus.Text = "Прокси отключён (прямой режим)";
+                lblStatus.ForeColor = _p.muted;
+                dotNode.DotColor = _p.muted;
+                dotHeader.DotColor = _p.muted;
+                lblHeaderStatus.Text = "Прямое соединение (без прокси)";
+                lblDetail.Text = "Xray, системный прокси, PAC и Kill Switch выключены";
+                lblNodeMeta.Text = "Все кнопки запуска открывают приложения напрямую";
+                btnStatus.Text = "Обновить";
+                StyleSecondaryButton(btnStatus);
+                btnStatus.Invalidate();
+                UpdateTrayIcon(TrayStatus.Disabled, "ZeroG — Прокси отключён (прямой режим)");
                 return;
             }
 
@@ -10339,6 +10773,13 @@ namespace AntigravityProxyApp
                 lblSrvHttpVal.ForeColor = _p.warn;
                 btnSrvRestartXray.Text = "Скачать Xray";
             }
+            else if (!IsProxyEnabled() && !snap.XrayHttpUp)
+            {
+                dotSrvHttp.DotColor = _p.muted;
+                lblSrvHttpVal.Text = "Отключён (прямой режим)";
+                lblSrvHttpVal.ForeColor = _p.muted;
+                btnSrvRestartXray.Text = "Включить";
+            }
             else if (snap.XrayHttpUp)
             {
                 dotSrvHttp.DotColor = _p.ok;
@@ -10364,6 +10805,12 @@ namespace AntigravityProxyApp
                 dotSrvSocks.DotColor = _p.ok;
                 lblSrvSocksVal.Text = "Работает · 127.0.0.1:10808 (TCP + UDP)";
                 lblSrvSocksVal.ForeColor = _p.ok;
+            }
+            else if (!IsProxyEnabled())
+            {
+                dotSrvSocks.DotColor = _p.muted;
+                lblSrvSocksVal.Text = "Отключён (прямой режим)";
+                lblSrvSocksVal.ForeColor = _p.muted;
             }
             else
             {
@@ -10673,6 +11120,7 @@ namespace AntigravityProxyApp
                 if (status == TrayStatus.Ok) dotColor = Color.FromArgb(34, 197, 94);
                 else if (status == TrayStatus.Warn) dotColor = Color.FromArgb(245, 158, 11);
                 else if (status == TrayStatus.Err) dotColor = Color.FromArgb(239, 68, 68);
+                else if (status == TrayStatus.Disabled) dotColor = Color.FromArgb(148, 163, 184);
 
                 using (var bmp = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
                 using (var g = Graphics.FromImage(bmp))
@@ -10746,6 +11194,12 @@ namespace AntigravityProxyApp
             _trayTimer = new System.Windows.Forms.Timer { Interval = 5000 };
             _trayTimer.Tick += async (s, e) =>
             {
+                if (!IsProxyEnabled())
+                {
+                    if (lblRailFooter != null) lblRailFooter.Text = "Прямой режим · без прокси";
+                    UpdateTrayIcon(TrayStatus.Disabled, "ZeroG — Прокси отключён (прямой режим)");
+                    return;
+                }
                 var info = await Task.Run(() =>
                 {
                     bool portUp = AppCore.TestPort(10809, 250);
@@ -10776,6 +11230,7 @@ namespace AntigravityProxyApp
             _skydiveTimer = new System.Windows.Forms.Timer { Interval = 500 };
             _skydiveTimer.Tick += async (s, e) =>
             {
+                if (!IsProxyEnabled()) return;
                 if (DateTime.UtcNow >= _skydiveBurstUntil && _skydiveTimer.Interval != 500)
                     _skydiveTimer.Interval = 500;
                 if (_skydiveInjecting) return;
@@ -10851,6 +11306,8 @@ namespace AntigravityProxyApp
 
             var trayMenu = new ContextMenuStrip();
             var miOpen = trayMenu.Items.Add("Открыть");
+            var miProxyEnabled = new ToolStripMenuItem("Прокси включён");
+            trayMenu.Items.Add(miProxyEnabled);
             var miProfiles = new ToolStripMenuItem("Профиль");
             trayMenu.Items.Add(miProfiles);
             var miSysProxy = new ToolStripMenuItem("Системный прокси");
@@ -10890,6 +11347,7 @@ namespace AntigravityProxyApp
                         miProfiles.DropDownItems.Add(item);
                     }
                 }
+                miProxyEnabled.Checked = IsProxyEnabled();
                 miSysProxy.Checked = AppCore.TestSystemProxy();
                 miTun.Checked = AppCore.TunEnabled && AppCore.TestTunActive();
                 bool ksEn = (_settings.killSwitch != null && _settings.killSwitch.enabled);
@@ -10897,6 +11355,7 @@ namespace AntigravityProxyApp
                 miKsUnlock.Visible = (KillSwitchManager.CurrentState == KillSwitchState.Locked) || (!ksEn && KillSwitchManager.HasLingeringLock());
             };
 
+            miProxyEnabled.Click += async (s, e) => await ToggleProxyEnabledAction();
             miSysProxy.Click += (s, e) => { btnSysProxy.PerformClick(); };
             miTun.Click += (s, e) => { btnVpnMode.PerformClick(); };
             miKs.Click += async (s, e) => await ToggleKillSwitchAction();
@@ -10956,6 +11415,7 @@ namespace AntigravityProxyApp
             bool applyKsOnStart = false;
             bool unlockKsOnStart = false;
             bool launchSkydiveOnStart = false;
+            bool disableProxyOnStart = false;
             if (args != null)
             {
                 foreach (var a in args)
@@ -10970,6 +11430,8 @@ namespace AntigravityProxyApp
                         unlockKsOnStart = true;
                     if (string.Equals(a, "--launch-skydive", StringComparison.OrdinalIgnoreCase))
                         launchSkydiveOnStart = true;
+                    if (string.Equals(a, "--disable-proxy", StringComparison.OrdinalIgnoreCase))
+                        disableProxyOnStart = true;
                 }
             }
 
@@ -10993,7 +11455,7 @@ namespace AntigravityProxyApp
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.AddMessageFilter(new HoverWheelMessageFilter());
-            Application.Run(new MainForm(enableTunOnStart, startMinimized, applyKsOnStart, unlockKsOnStart, launchSkydiveOnStart));
+            Application.Run(new MainForm(enableTunOnStart, startMinimized, applyKsOnStart, unlockKsOnStart, launchSkydiveOnStart, disableProxyOnStart));
         }
     }
 }
