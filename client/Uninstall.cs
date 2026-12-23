@@ -38,7 +38,7 @@ namespace AntigravityProxyUninstall
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
-            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;
             var rect = new Rectangle(0, 0, Width - 1, Height - 1);
             using (var brush = new SolidBrush(Enabled ? (_isHovered ? HoverColor : NormalColor) : Color.FromArgb(40, 45, 55)))
             {

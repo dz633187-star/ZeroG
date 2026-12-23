@@ -559,17 +559,18 @@ namespace AntigravityProxyApp
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         }
 
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
+            Color parentBg = (Parent is UiCard) ? ((UiCard)Parent).FillColor : ((Parent != null) ? Parent.BackColor : BackColor);
+            g.Clear(parentBg);
+
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.PixelOffsetMode = PixelOffsetMode.Default;
-
-            Color parentBg = (Parent != null) ? Parent.BackColor : BackColor;
-            using (var pb = new SolidBrush(parentBg))
-            {
-                g.FillRectangle(pb, ClientRectangle);
-            }
 
             var rect = new RectangleF(0.5f, 0.5f, Width - 2f, Height - 2f);
             using (var path = UiDraw.RoundRectF(rect, Radius))
@@ -617,16 +618,16 @@ namespace AntigravityProxyApp
             BackColor = Color.Transparent;
         }
 
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
+            Color bg = (Parent is UiCard) ? ((UiCard)Parent).FillColor : ((Parent != null) ? Parent.BackColor : Color.Transparent);
+            g.Clear(bg);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            Color bg = (Parent != null) ? Parent.BackColor : Color.Transparent;
-            if (Parent is UiCard) bg = ((UiCard)Parent).FillColor;
-            using (var b = new SolidBrush(bg))
-            {
-                g.FillRectangle(b, ClientRectangle);
-            }
             int cx = Width / 2;
             int cy = Height / 2;
             using (var halo = new SolidBrush(Color.FromArgb(48, _dotColor)))
@@ -688,20 +689,19 @@ namespace AntigravityProxyApp
         protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
         protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
 
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Color parentBg = (Parent is UiCard) ? ((UiCard)Parent).FillColor : ((Parent != null) ? Parent.BackColor : BackColor);
+            g.Clear(parentBg);
+
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.PixelOffsetMode = PixelOffsetMode.Default;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-
-            Color parentBg = (Parent != null) ? Parent.BackColor : BackColor;
-            if (Parent is UiCard) parentBg = ((UiCard)Parent).FillColor;
-            using (var pb = new SolidBrush(parentBg))
-            {
-                g.FillRectangle(pb, ClientRectangle);
-            }
 
             Color bg = !Enabled ? DisabledFill : (_isDown ? _pressed : (_isHover ? _hover : _fill));
             Color bc = !Enabled ? _border : (Focused && ShowFocusCues ? FocusRingColor : (_isHover ? _hoverBorder : _border));
@@ -710,9 +710,12 @@ namespace AntigravityProxyApp
             var rect = new RectangleF(0.5f, 0.5f, Width - 2f, Height - 2f);
             using (var path = UiDraw.RoundRectF(rect, Radius))
             {
-                using (var brush = new SolidBrush(bg))
+                if (bg != parentBg)
                 {
-                    g.FillPath(brush, path);
+                    using (var brush = new SolidBrush(bg))
+                    {
+                        g.FillPath(brush, path);
+                    }
                 }
                 int bw = (Focused && ShowFocusCues) ? Math.Max(1, BorderWidth) : BorderWidth;
                 if (bw > 0 && bc.A > 0)
@@ -807,8 +810,8 @@ namespace AntigravityProxyApp
             {
                 using (var g = Graphics.FromHwnd(Handle))
                 {
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.SmoothingMode = SmoothingMode.None;
+                    g.PixelOffsetMode = PixelOffsetMode.Default;
 
                     Color parentBg = (Parent != null) ? Parent.BackColor : ItemBackColor;
                     if (Parent is UiCard) parentBg = ((UiCard)Parent).FillColor;
@@ -824,6 +827,7 @@ namespace AntigravityProxyApp
                     }
 
                     // Аккуратный векторный шеврон вниз
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
                     float cx = Width - btnW / 2f;
                     float cy = Height / 2f;
                     using (var pen = new Pen(ItemForeColor, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
@@ -835,12 +839,11 @@ namespace AntigravityProxyApp
                         });
                     }
 
-                    g.PixelOffsetMode = PixelOffsetMode.Default;
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
                     var rect = new RectangleF(0.5f, 0.5f, Width - 2f, Height - 2f);
                     using (var path = UiDraw.RoundRectF(rect, Radius))
                     {
                         // Закрашиваем внешние уголки цветом фона родителя
+                        g.SmoothingMode = SmoothingMode.None;
                         var prevClip = g.Clip;
                         using (var clipReg = new Region(new Rectangle(0, 0, Width, Height)))
                         {
@@ -852,6 +855,7 @@ namespace AntigravityProxyApp
                         }
                         g.Clip = prevClip;
 
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
                         using (var bpen = new Pen(Focused ? SelectedItemBackColor : BorderColor, 1f))
                         {
                             g.DrawPath(bpen, path);
