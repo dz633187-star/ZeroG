@@ -27,7 +27,7 @@ using Microsoft.Win32;
 namespace AntigravityProxyApp
 {    public partial class AppCore
     {
-        public const string AppVersion = "2.5.1";
+        public const string AppVersion = "2.5.2";
         private const string RepoOwner = "dz633187-star";
         private const string RepoName = "ZeroG";
 
@@ -343,7 +343,7 @@ namespace AntigravityProxyApp
             req.AllowAutoRedirect = true;
             req.Timeout = 30000;
             req.ReadWriteTimeout = 30000;
-            if (proxy != null) req.Proxy = proxy;
+            req.Proxy = proxy;
 
             using (var resp = req.GetResponse())
             using (var src = resp.GetResponseStream())
@@ -361,7 +361,7 @@ namespace AntigravityProxyApp
             req.AllowAutoRedirect = true;
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
-            if (proxy != null) req.Proxy = proxy;
+            req.Proxy = proxy;
 
             using (var resp = req.GetResponse())
             using (var reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))

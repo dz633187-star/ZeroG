@@ -316,10 +316,11 @@ namespace AntigravityProxyApp
                 var req = (HttpWebRequest)WebRequest.Create(currentUrl);
                 req.Method = "GET";
                 req.UserAgent = "ZeroG-Updater";
+                req.Accept = "application/octet-stream, */*";
                 req.Timeout = 30000;
                 req.ReadWriteTimeout = 30000;
                 req.AllowAutoRedirect = false;
-                if (proxy != null) req.Proxy = proxy;
+                req.Proxy = proxy;
 
                 using (var resp = (HttpWebResponse)req.GetResponse())
                 {
@@ -626,10 +627,19 @@ namespace AntigravityProxyApp
                 catch (Exception ex1)
                 {
                     dlErr = ex1.Message;
+                    AppCore.Log("DownloadAndApplyUpdate direct failed (" + info.DownloadUrl + "): " + ex1.Message);
                     if (AppCore.TestPort(10809, 250))
                     {
-                        DownloadWithAllowedRedirects(info.DownloadUrl, stagedExe, new WebProxy("127.0.0.1", 10809), MaxUpdateBytes, 5);
-                        downloaded = true;
+                        try
+                        {
+                            DownloadWithAllowedRedirects(info.DownloadUrl, stagedExe, new WebProxy("127.0.0.1", 10809), MaxUpdateBytes, 5);
+                            downloaded = true;
+                        }
+                        catch (Exception ex2)
+                        {
+                            dlErr = "напрямую: " + ex1.Message + "; через прокси: " + ex2.Message;
+                            AppCore.Log("DownloadAndApplyUpdate proxy fallback failed: " + ex2.Message);
+                        }
                     }
                 }
 

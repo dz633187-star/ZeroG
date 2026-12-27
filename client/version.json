@@ -1,6 +1,6 @@
 {
-  "version": "2.5.1",
-  "downloadUrl": "https://github.com/dz633187-star/ZeroG/releases/download/v2.5.1/AntigravityProxy.exe",
-  "sha256": "70dd6b62b9b7d515cfc6e630e82d2a0585b2d94f8674eacedad2bd72784182df",
-  "notes": "Исправления безопасности: встроенная подпись Authenticode (SHA-256 + DigiCert timestamp) всех EXE и pinned-проверка в обновлялке, защита settings.json.bak от утечки паролей при DPAPI-миграции, строгая проверка результата KillSwitchManager.Apply() с реальным подтверждением правил, сохранение ks_state.json/.bak до подтверждённого восстановления политик и правил."
+  "version": "2.5.2",
+  "downloadUrl": "https://github.com/dz633187-star/ZeroG/releases/download/v2.5.2/AntigravityProxy.exe",
+  "sha256": "b64f27319adf0b2a31212f2f0ab4315b5b305043e4554bdb66cb6ec2f561204f",
+  "notes": "Исправлена ошибка HTTP 403 при загрузке обновлений: в .NET явно задаётся req.Proxy = proxy, чтобы прямые запросы к GitHub Releases не наследовали системный/env прокси 127.0.0.1:10809. Добавлено подробное логирование прямой и резервной загрузки."
 }
