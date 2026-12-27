@@ -59,6 +59,20 @@ namespace AntigravityProxyApp
             }
         }
 
+        private void NotifyKillSwitchError(string context)
+        {
+            string err = string.IsNullOrEmpty(KillSwitchManager.LastError) ? "Неизвестная ошибка Windows Firewall" : KillSwitchManager.LastError;
+            AppCore.Log("KS UI Error (" + context + "): " + err);
+            try
+            {
+                if (notifyIcon != null)
+                {
+                    notifyIcon.ShowBalloonTip(4500, "ZeroG Kill Switch — ОШИБКА", context + ": " + err, ToolTipIcon.Error);
+                }
+            }
+            catch { }
+        }
+
         private void OnNetworkAddressChanged(object sender, EventArgs e)
         {
             if (IsDisposed || !IsHandleCreated) return;
@@ -80,7 +94,8 @@ namespace AntigravityProxyApp
                             bool tunAct = proxyOn && AppCore.TunEnabled && AppCore.TestTunActive();
                             bool lockIt = !proxyOn && ks.NormalizedMode() != "system_tun";
                             AppCore.Log("NetworkChange: re-applying Kill Switch rules for updated interfaces");
-                            await Task.Run(() => KillSwitchManager.Apply(_settings, GetActiveProxy(), tunAct, lockIt, proxyOn));
+                            bool ksOk = await Task.Run(() => KillSwitchManager.Apply(_settings, GetActiveProxy(), tunAct, lockIt, proxyOn));
+                            if (!ksOk) NotifyKillSwitchError("Ошибка обновления правил после смены сети");
                             UpdateKillSwitchUI();
                         };
                     }
@@ -140,26 +155,33 @@ namespace AntigravityProxyApp
             AppCore.SaveSettings(_settings);
             if (chkKsEnabled != null) chkKsEnabled.Checked = next;
 
-            await Task.Run(() =>
+            bool ok = await Task.Run(() =>
             {
                 if (next)
                 {
                     if (IsProxyEnabled())
                     {
                         EnsureActiveProxySynced();
-                        KillSwitchManager.Apply(_settings, GetActiveProxy(), AppCore.TunEnabled && AppCore.TestTunActive(), false, true);
+                        return KillSwitchManager.Apply(_settings, GetActiveProxy(), AppCore.TunEnabled && AppCore.TestTunActive(), false, true);
                     }
                     else
                     {
                         bool lockIt = ks.NormalizedMode() != "system_tun";
-                        KillSwitchManager.Apply(_settings, GetActiveProxy(), false, lockIt, false);
+                        return KillSwitchManager.Apply(_settings, GetActiveProxy(), false, lockIt, false);
                     }
                 }
                 else
                 {
-                    KillSwitchManager.Disarm();
+                    return KillSwitchManager.Disarm();
                 }
             });
+
+            if (!ok)
+            {
+                MessageBox.Show(
+                    (next ? "Не удалось применить Kill Switch:\r\n" : "Не удалось полностью отключить Kill Switch:\r\n") + KillSwitchManager.LastError,
+                    "ZeroG Kill Switch", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
 
             InitKillSwitchTimer();
             UpdateKillSwitchUI();
@@ -180,7 +202,13 @@ namespace AntigravityProxyApp
             AppCore.SaveSettings(_settings);
             if (chkKsEnabled != null) chkKsEnabled.Checked = false;
 
-            await Task.Run(() => KillSwitchManager.Disarm());
+            bool ok = await Task.Run(() => KillSwitchManager.Disarm());
+            if (!ok)
+            {
+                MessageBox.Show(
+                    "Не удалось полностью восстановить Windows Firewall (файл состояния сохранён для повторной попытки):\r\n" + KillSwitchManager.LastError,
+                    "ZeroG Kill Switch", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
             InitKillSwitchTimer();
             UpdateKillSwitchUI();
             UpdateStatusAsync();
@@ -211,7 +239,8 @@ namespace AntigravityProxyApp
                         if (!pOk || !tOk)
                         {
                             AppCore.RestartXray();
-                            KillSwitchManager.Apply(_settings, act, AppCore.TunEnabled && AppCore.TestTunActive(), false);
+                            bool applied = KillSwitchManager.Apply(_settings, act, AppCore.TunEnabled && AppCore.TestTunActive(), false);
+                            if (!applied) AppCore.Log("KS Watchdog re-apply failed: " + KillSwitchManager.LastError);
                             pOk = AppCore.TestPort(10809, 500);
                             tOk = !AppCore.TunEnabled || AppCore.TestTunActive();
                         }
@@ -275,37 +304,53 @@ namespace AntigravityProxyApp
                             AppCore.SaveSettings(_settings);
                             RefreshProxyComboBox();
 
-                            await Task.Run(() =>
+                            bool ksOk = await Task.Run(() =>
                             {
                                 AppCore.WriteXrayConfig(bp.host, bp.port, bp.user, bp.pass, bp.NormalizedProtocol());
-                                KillSwitchManager.Apply(_settings, bp, AppCore.TunEnabled && AppCore.TestTunActive(), false);
+                                bool ok1 = KillSwitchManager.Apply(_settings, bp, AppCore.TunEnabled && AppCore.TestTunActive(), false);
                                 AppCore.RestartXray();
-                                KillSwitchManager.Apply(_settings, bp, AppCore.TunEnabled && AppCore.TestTunActive(), false);
+                                bool ok2 = KillSwitchManager.Apply(_settings, bp, AppCore.TunEnabled && AppCore.TestTunActive(), false);
+                                return ok1 && ok2;
                             });
 
                             _ksFailCount = 0;
                             UpdateKillSwitchUI();
                             UpdateStatusAsync();
-                            try
+                            if (!ksOk)
                             {
-                                notifyIcon.ShowBalloonTip(3500, "ZeroG Kill Switch",
-                                    "Основной прокси недоступен. Переключено на резервный: " + bp.name, ToolTipIcon.Info);
+                                NotifyKillSwitchError("Failover выполнен, но правила Firewall не подтверждены");
                             }
-                            catch { }
+                            else
+                            {
+                                try
+                                {
+                                    notifyIcon.ShowBalloonTip(3500, "ZeroG Kill Switch",
+                                        "Основной прокси недоступен. Переключено на резервный: " + bp.name, ToolTipIcon.Info);
+                                }
+                                catch { }
+                            }
                             return;
                         }
                     }
 
-                    // Fail-Closed Lockout
-                    await Task.Run(() => KillSwitchManager.Apply(_settings, act, AppCore.TunEnabled && AppCore.TestTunActive(), true));
+                    // Fail-Closed Lockout — ONLY claim traffic is blocked after Firewall confirms!
+                    bool lockedOk = await Task.Run(() => KillSwitchManager.Apply(_settings, act, AppCore.TunEnabled && AppCore.TestTunActive(), true));
+                    if (!lockedOk) KillSwitchManager.KillXrayProcesses();
                     UpdateKillSwitchUI();
                     UpdateStatusAsync();
-                    try
+                    if (lockedOk && KillSwitchManager.CurrentState == KillSwitchState.Locked)
                     {
-                        notifyIcon.ShowBalloonTip(4500, "ZeroG Kill Switch — БЛОКИРОВКА",
-                            "Прокси перестал отвечать. Весь целевой трафик заблокирован (Fail-Closed).", ToolTipIcon.Warning);
+                        try
+                        {
+                            notifyIcon.ShowBalloonTip(4500, "ZeroG Kill Switch — БЛОКИРОВКА",
+                                "Прокси перестал отвечать. Весь целевой трафик заблокирован (Fail-Closed).", ToolTipIcon.Warning);
+                        }
+                        catch { }
                     }
-                    catch { }
+                    else
+                    {
+                        NotifyKillSwitchError("ОШИБКА БЛОКИРОВКИ (Xray остановлен, но Firewall не подтверждён)");
+                    }
                 }
                 else if (KillSwitchManager.CurrentState == KillSwitchState.Locked)
                 {
@@ -337,23 +382,31 @@ namespace AntigravityProxyApp
                             RefreshProxyComboBox();
                         }
 
-                        await Task.Run(() =>
+                        bool ksOk = await Task.Run(() =>
                         {
                             AppCore.WriteXrayConfig(rp.host, rp.port, rp.user, rp.pass, rp.NormalizedProtocol());
-                            KillSwitchManager.Apply(_settings, rp, AppCore.TunEnabled && AppCore.TestTunActive(), false);
+                            bool ok1 = KillSwitchManager.Apply(_settings, rp, AppCore.TunEnabled && AppCore.TestTunActive(), false);
                             AppCore.RestartXray();
-                            KillSwitchManager.Apply(_settings, rp, AppCore.TunEnabled && AppCore.TestTunActive(), false);
+                            bool ok2 = KillSwitchManager.Apply(_settings, rp, AppCore.TunEnabled && AppCore.TestTunActive(), false);
+                            return ok1 && ok2;
                         });
 
                         _ksFailCount = 0;
                         UpdateKillSwitchUI();
                         UpdateStatusAsync();
-                        try
+                        if (!ksOk)
                         {
-                            notifyIcon.ShowBalloonTip(3500, "ZeroG Kill Switch — Восстановлено",
-                                "Связь с прокси восстановлена (" + rp.name + "). Блокировка снята.", ToolTipIcon.Info);
+                            NotifyKillSwitchError("Прокси восстановлен, но правила Firewall не подтверждены");
                         }
-                        catch { }
+                        else
+                        {
+                            try
+                            {
+                                notifyIcon.ShowBalloonTip(3500, "ZeroG Kill Switch — Восстановлено",
+                                    "Связь с прокси восстановлена (" + rp.name + "). Блокировка снята.", ToolTipIcon.Info);
+                            }
+                            catch { }
+                        }
                     }
                 }
             }
@@ -396,6 +449,16 @@ namespace AntigravityProxyApp
                 btnKillSwitch.Text = "Kill Switch: админ";
                 StyleSecondaryButton(btnKillSwitch);
                 btnKillSwitch.DotColor = _p.warn;
+            }
+            else if (ks.enabled && !string.IsNullOrEmpty(KillSwitchManager.LastError))
+            {
+                btnKillSwitch.Text = "Kill Switch: ОШИБКА";
+                btnKillSwitch.Fill = _p.err;
+                btnKillSwitch.Hover = Color.FromArgb(220, 38, 38);
+                btnKillSwitch.Pressed = Color.FromArgb(185, 28, 28);
+                btnKillSwitch.BorderWidth = 0;
+                btnKillSwitch.ForeColor = Color.White;
+                btnKillSwitch.DotColor = Color.White;
             }
             else if (st == KillSwitchState.Locked)
             {
@@ -533,15 +596,17 @@ namespace AntigravityProxyApp
                 _ksFailCount = 0;
                 AppCore.SaveSettings(_settings);
 
-                await Task.Run(() =>
+                bool ksOk = await Task.Run(() =>
                 {
                     AppCore.StopProxyServices();
                     if (ksEnabled && AppCore.IsRunAsAdmin())
                     {
                         bool lockIt = _settings.killSwitch.NormalizedMode() != "system_tun";
-                        KillSwitchManager.Apply(_settings, GetActiveProxy(), false, lockIt, false);
+                        return KillSwitchManager.Apply(_settings, GetActiveProxy(), false, lockIt, false);
                     }
+                    return true;
                 });
+                if (!ksOk) NotifyKillSwitchError("Не удалось применить блокировку Kill Switch при выключении прокси");
 
                 _injectedSkydivePids.Clear();
                 _skydiveInjectAttempts.Clear();
@@ -568,19 +633,22 @@ namespace AntigravityProxyApp
                     return;
                 }
 
-                await Task.Run(() =>
+                bool ksOk = await Task.Run(() =>
                 {
+                    bool ok1 = true;
                     if (ksEnabled && AppCore.IsRunAsAdmin())
                     {
-                        KillSwitchManager.Apply(_settings, GetActiveProxy(), AppCore.TunEnabled && AppCore.TestTunActive(), false, true);
+                        ok1 = KillSwitchManager.Apply(_settings, GetActiveProxy(), AppCore.TunEnabled && AppCore.TestTunActive(), false, true);
                     }
                     EnsureActiveProxySynced();
                     PacServer.SyncState(_settings.authBrowserProxy != false);
                     if (ksEnabled && AppCore.IsRunAsAdmin())
                     {
-                        KillSwitchManager.Apply(_settings, GetActiveProxy(), AppCore.TunEnabled && AppCore.TestTunActive(), false, true);
+                        return KillSwitchManager.Apply(_settings, GetActiveProxy(), AppCore.TunEnabled && AppCore.TestTunActive(), false, true) && ok1;
                     }
+                    return ok1;
                 });
+                if (!ksOk) NotifyKillSwitchError("Не удалось подтвердить Kill Switch при включении прокси");
                 if (btnProxyToggle != null) btnProxyToggle.Enabled = true;
             }
 
@@ -722,19 +790,22 @@ namespace AntigravityProxyApp
                 lblHeaderStatus.Text = "Переключение прокси…";
                 Update();
 
-                await Task.Run(() =>
+                bool ksOk = await Task.Run(() =>
                 {
                     AppCore.WriteXrayConfig(p.host, p.port, p.user, p.pass, p.NormalizedProtocol());
+                    bool ok1 = true;
                     if (_settings.killSwitch != null && _settings.killSwitch.enabled && AppCore.IsRunAsAdmin())
                     {
-                        KillSwitchManager.Apply(_settings, p, AppCore.TunEnabled && AppCore.TestTunActive(), false);
+                        ok1 = KillSwitchManager.Apply(_settings, p, AppCore.TunEnabled && AppCore.TestTunActive(), false);
                     }
                     AppCore.RestartXray();
                     if (_settings.killSwitch != null && _settings.killSwitch.enabled && AppCore.IsRunAsAdmin())
                     {
-                        KillSwitchManager.Apply(_settings, p, AppCore.TunEnabled && AppCore.TestTunActive(), false);
+                        return KillSwitchManager.Apply(_settings, p, AppCore.TunEnabled && AppCore.TestTunActive(), false) && ok1;
                     }
+                    return ok1;
                 });
+                if (!ksOk) NotifyKillSwitchError("Не удалось обновить Kill Switch при переключении прокси");
 
                 UpdateKillSwitchUI();
                 UpdateStatusAsync();
@@ -772,17 +843,20 @@ namespace AntigravityProxyApp
             {
                 lblStatus.Text = "Запуск Xray-core…";
                 lblDetail.Text = "Применяю настройки прокси…";
-                await Task.Run(() =>
+                bool ksOk = await Task.Run(() =>
                 {
                     if (act != null && !string.IsNullOrEmpty(act.host))
                     {
                         bool ksOn = _settings.killSwitch != null && _settings.killSwitch.enabled && AppCore.IsRunAsAdmin();
-                        if (ksOn) KillSwitchManager.Apply(_settings, act, AppCore.TunEnabled && AppCore.TestTunActive(), false, true);
+                        bool ok1 = true;
+                        if (ksOn) ok1 = KillSwitchManager.Apply(_settings, act, AppCore.TunEnabled && AppCore.TestTunActive(), false, true);
                         AppCore.WriteXrayConfig(act.host, act.port, act.user, act.pass, act.NormalizedProtocol());
                         AppCore.RestartXray();
-                        if (ksOn) KillSwitchManager.Apply(_settings, act, AppCore.TunEnabled && AppCore.TestTunActive(), false, true);
+                        if (ksOn) return KillSwitchManager.Apply(_settings, act, AppCore.TunEnabled && AppCore.TestTunActive(), false, true) && ok1;
                     }
+                    return true;
                 });
+                if (!ksOk) NotifyKillSwitchError("Не удалось подтвердить Kill Switch после установки Xray");
                 UpdateKillSwitchUI();
             }
             else
@@ -809,7 +883,7 @@ namespace AntigravityProxyApp
             string proto = (active != null) ? active.NormalizedProtocol().ToUpperInvariant() : "HTTP";
             string where = (active != null && !string.IsNullOrEmpty(active.host)) ? string.Format("{0}:{1}", active.host, active.port) : "не задан";
 
-            if (KillSwitchManager.CurrentState == KillSwitchState.Locked)
+            if (KillSwitchManager.CurrentState == KillSwitchState.Locked && string.IsNullOrEmpty(KillSwitchManager.LastError))
             {
                 if (!IsProxyEnabled())
                 {
@@ -1130,6 +1204,13 @@ namespace AntigravityProxyApp
                 lblSrvKsVal.Text = "Требуются права администратора";
                 lblSrvKsVal.ForeColor = _p.warn;
                 btnSrvToggleKs.Text = "Включить";
+            }
+            else if (_settings.killSwitch != null && _settings.killSwitch.enabled && !string.IsNullOrEmpty(ksSnap.LastError))
+            {
+                dotSrvKs.DotColor = _p.err;
+                lblSrvKsVal.Text = "Ошибка: " + ksSnap.LastError;
+                lblSrvKsVal.ForeColor = _p.err;
+                btnSrvToggleKs.Text = "Разблокировать";
             }
             else if (ksSnap.State == KillSwitchState.Locked)
             {

@@ -27,7 +27,7 @@ using Microsoft.Win32;
 namespace AntigravityProxyApp
 {    public partial class AppCore
     {
-        public const string AppVersion = "2.5.0";
+        public const string AppVersion = "2.5.1";
         private const string RepoOwner = "dz633187-star";
         private const string RepoName = "ZeroG";
 

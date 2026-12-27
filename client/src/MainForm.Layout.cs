@@ -244,19 +244,21 @@ namespace AntigravityProxyApp
                     _settings.proxyEnabled = false;
                     _ksFailCount = 0;
                     AppCore.SaveSettings(_settings);
-                    await Task.Run(() =>
+                    bool ksOk = await Task.Run(() =>
                     {
                         AppCore.StopProxyServices();
                         if (_settings.killSwitch != null && _settings.killSwitch.enabled && AppCore.IsRunAsAdmin())
                         {
                             bool lockIt = _settings.killSwitch.NormalizedMode() != "system_tun";
-                            KillSwitchManager.Apply(_settings, GetActiveProxy(), false, lockIt, false);
+                            return KillSwitchManager.Apply(_settings, GetActiveProxy(), false, lockIt, false);
                         }
+                        return true;
                     });
+                    if (!ksOk) NotifyKillSwitchError("Не удалось применить Kill Switch при отключении прокси");
                 }
                 else if (!IsProxyEnabled())
                 {
-                    await Task.Run(() =>
+                    bool ksOk = await Task.Run(() =>
                     {
                         AppCore.StopProxyServices();
                         if (!_unlockKsOnStart && (_applyKsOnStart || (_settings.killSwitch != null && _settings.killSwitch.enabled)))
@@ -269,14 +271,16 @@ namespace AntigravityProxyApp
                             if (AppCore.IsRunAsAdmin())
                             {
                                 bool lockIt = _settings.killSwitch.NormalizedMode() != "system_tun";
-                                KillSwitchManager.Apply(_settings, GetActiveProxy(), false, lockIt, false);
+                                return KillSwitchManager.Apply(_settings, GetActiveProxy(), false, lockIt, false);
                             }
                         }
+                        return true;
                     });
+                    if (!ksOk) NotifyKillSwitchError("Не удалось применить Kill Switch при запуске");
                 }
                 else
                 {
-                    await Task.Run(() =>
+                    bool ksOk = await Task.Run(() =>
                     {
                         bool ksWanted = !_unlockKsOnStart && (_applyKsOnStart || (_settings.killSwitch != null && _settings.killSwitch.enabled));
                         if (ksWanted && _settings.killSwitch != null && !_settings.killSwitch.enabled && _applyKsOnStart)
@@ -284,10 +288,11 @@ namespace AntigravityProxyApp
                             _settings.killSwitch.enabled = true;
                             AppCore.SaveSettings(_settings);
                         }
+                        bool ok1 = true;
                         if (ksWanted && AppCore.IsRunAsAdmin())
                         {
                             // Apply BEFORE starting Xray in case previous session left Locked rules without Allow_Xray
-                            KillSwitchManager.Apply(_settings, GetActiveProxy(), AppCore.TunEnabled && AppCore.TestTunActive(), false, true);
+                            ok1 = KillSwitchManager.Apply(_settings, GetActiveProxy(), AppCore.TunEnabled && AppCore.TestTunActive(), false, true);
                         }
                         if (!AppCore.TestSystemProxy()) AppCore.ClearGlobalProxyEnvVars(true);
                         EnsureActiveProxySynced();
@@ -295,9 +300,11 @@ namespace AntigravityProxyApp
 
                         if (ksWanted && AppCore.IsRunAsAdmin())
                         {
-                            KillSwitchManager.Apply(_settings, GetActiveProxy(), AppCore.TunEnabled && AppCore.TestTunActive(), false, true);
+                            return KillSwitchManager.Apply(_settings, GetActiveProxy(), AppCore.TunEnabled && AppCore.TestTunActive(), false, true) && ok1;
                         }
+                        return ok1;
                     });
+                    if (!ksOk) NotifyKillSwitchError("Не удалось подтвердить защиту Kill Switch при запуске");
                 }
                 InitKillSwitchTimer();
                 UpdateProxyToggleButton();

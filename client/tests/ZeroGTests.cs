@@ -183,25 +183,35 @@ namespace ZeroGTests
 
         private static void TestUpdaterAuthenticode()
         {
-            string[] candidates = {
-                @"C:\Program Files\Google\Chrome\Application\chrome.exe",
-                @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-                @"C:\Program Files\Git\cmd\git.exe",
-                @"C:\Program Files\nodejs\node.exe"
-            };
-            string signedExe = null;
-            foreach (var c in candidates)
+            string baseDir = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, ".."));
+            string clientDir = Path.Combine(baseDir, "client");
+            if (!Directory.Exists(clientDir))
+                clientDir = @"c:\Users\Дима\Desktop\Проекты\antigravity-proxy\client";
+
+            string appExe = Path.Combine(clientDir, "AntigravityProxy.exe");
+            string setupExe = Path.Combine(clientDir, "AntigravityProxySetup.exe");
+            string uninstallExe = Path.Combine(clientDir, "Uninstall.exe");
+
+            Assert.True(File.Exists(appExe) && File.Exists(setupExe) && File.Exists(uninstallExe), "Built EXEs must exist for signature verification");
+
+            foreach (string exe in new[] { appExe, setupExe, uninstallExe })
             {
-                if (File.Exists(c)) { signedExe = c; break; }
-            }
-            if (!string.IsNullOrEmpty(signedExe))
-            {
-                var sig = ReleaseUpdater.VerifyAuthenticodeSignature(signedExe);
-                Assert.True(sig.Valid, "Embedded-signed EXE must pass WinVerifyTrust (" + signedExe + " -> " + sig.Status + ")");
-                Assert.True(!string.IsNullOrEmpty(sig.Thumbprint), "Valid signature should expose thumbprint");
+                var sig = ReleaseUpdater.VerifyAuthenticodeSignature(exe);
+                Assert.True(sig.Valid, Path.GetFileName(exe) + " must pass Authenticode verification (got Status=" + sig.Status + ", Code=0x" + sig.WinVerifyCode.ToString("X8") + ")");
+                Assert.True(!string.IsNullOrEmpty(sig.Thumbprint), "Signed EXE must expose thumbprint: " + exe);
             }
 
+            // Tamper test: flipping 1 byte inside signed PE must return HashMismatch (NEVER ValidPinned!)
             string dir = SubDir("updater-auth");
+            string tamperedExe = Path.Combine(dir, "tampered.exe");
+            byte[] raw = File.ReadAllBytes(appExe);
+            raw[raw.Length / 2] ^= 0xFF;
+            File.WriteAllBytes(tamperedExe, raw);
+            var tam = ReleaseUpdater.VerifyAuthenticodeSignature(tamperedExe);
+            Assert.False(tam.Valid, "Tampered signed EXE must FAIL verification");
+            Assert.Equal("HashMismatch", tam.Status, "Tampered signed EXE must return HashMismatch");
+
+            // Unsigned temp EXE must fail with NotSigned
             string unsignedExe = Path.Combine(dir, "unsigned.exe");
             CompileTinyExe(unsignedExe, 0, "unsigned");
             var uns = ReleaseUpdater.VerifyAuthenticodeSignature(unsignedExe);
@@ -247,10 +257,12 @@ namespace ZeroGTests
         {
             string dir = SubDir("dpapi");
             string sf = Path.Combine(dir, "settings.json");
+            string bak = sf + ".bak";
 
-            // Write legacy plaintext settings.json
+            // Write BOTH legacy plaintext settings.json AND legacy plaintext settings.json.bak
             string legacyJson = "{\"theme\":\"dark\",\"activeProxyIndex\":0,\"proxies\":[{\"name\":\"Test\",\"protocol\":\"http\",\"host\":\"198.51.100.10\",\"port\":\"8000\",\"user\":\"secretUser123\",\"pass\":\"superSecretPass456\"}]}";
             File.WriteAllText(sf, legacyJson, new UTF8Encoding(false));
+            File.WriteAllText(bak, legacyJson, new UTF8Encoding(false));
 
             string notice;
             bool migrated;
@@ -260,15 +272,31 @@ namespace ZeroGTests
             Assert.Equal("superSecretPass456", loaded.proxies[0].pass, "Loaded pass matches");
 
             string onDisk = File.ReadAllText(sf, Encoding.UTF8);
-            Assert.False(onDisk.Contains("secretUser123"), "Plaintext user must NOT remain on disk");
-            Assert.False(onDisk.Contains("superSecretPass456"), "Plaintext pass must NOT remain on disk");
+            Assert.False(onDisk.Contains("secretUser123"), "Plaintext user must NOT remain in settings.json");
+            Assert.False(onDisk.Contains("superSecretPass456"), "Plaintext pass must NOT remain in settings.json");
             Assert.True(onDisk.Contains(SecretStore.DpapiPrefix), "Disk file must contain DPAPI envelope prefix");
 
-            // Verify reload decrypts cleanly without re-migrating
+            Assert.True(File.Exists(bak), "DPAPI-protected settings.json.bak must exist after migration");
+            string bakDisk = File.ReadAllText(bak, Encoding.UTF8);
+            Assert.False(bakDisk.Contains("secretUser123"), "Plaintext user must NOT remain in settings.json.bak");
+            Assert.False(bakDisk.Contains("superSecretPass456"), "Plaintext pass must NOT remain in settings.json.bak");
+            Assert.True(bakDisk.Contains(SecretStore.DpapiPrefix), "settings.json.bak must contain DPAPI envelope prefix");
+
+            // Simulate stale plaintext .bak left behind from an earlier version (v2.5.0)
+            File.WriteAllText(bak, legacyJson, new UTF8Encoding(false));
             var reloaded = SettingsStorage.LoadSettingsFromPath(sf, out notice, out migrated);
-            Assert.False(migrated, "Already-protected file must not re-migrate");
+            Assert.False(migrated, "Already-protected primary file must not re-migrate");
             Assert.Equal("secretUser123", reloaded.proxies[0].user, "Reloaded user matches");
             Assert.Equal("superSecretPass456", reloaded.proxies[0].pass, "Reloaded pass matches");
+            string bakScrubbed = File.ReadAllText(bak, Encoding.UTF8);
+            Assert.False(bakScrubbed.Contains("superSecretPass456"), "Stale plaintext .bak must be scrubbed automatically on load");
+
+            // Verify SaveSettingsToPath over a plaintext file does not leak plaintext into .bak
+            string sf2 = Path.Combine(dir, "settings2.json");
+            File.WriteAllText(sf2, legacyJson, new UTF8Encoding(false));
+            SettingsStorage.SaveSettingsToPath(sf2, loaded);
+            string bak2 = File.ReadAllText(sf2 + ".bak", Encoding.UTF8);
+            Assert.False(bak2.Contains("superSecretPass456"), "SaveSettingsToPath must never copy plaintext into .bak");
 
             // Verify NTFS ACL has inheritance protected
             var acl = File.GetAccessControl(sf);
@@ -495,7 +523,22 @@ namespace ZeroGTests
             Assert.Equal(0, loaded.origOutDomain, "Foreign Block baseline (0) preserved across recovery");
             Assert.False(loaded.origEnabledPrivate, "Original disabled profile preserved across recovery");
 
-            // 2. Verify KillSwitchManager.cs contains NO blind fallback converting Block->Allow
+            // 2. RestoreSystemOutboundIfNeeded must fail safely and preserve ks_state.json when baselineValid=false
+            var badSt = new KillSwitchStateFile
+            {
+                baselineValid = false,
+                systemPolicyModified = true,
+                origOutDomain = 1,
+                origOutPrivate = 1,
+                origOutPublic = 1
+            };
+            SettingsStorage.WriteTextAtomicWithBackup(sf, ser.Serialize(badSt), false, true, true);
+            string restoreErr;
+            bool restoreOk = KillSwitchManager.RestoreSystemOutboundIfNeeded(new object(), true, out restoreErr);
+            Assert.False(restoreOk, "Restore must return false when baselineValid=false and systemPolicyModified=true");
+            Assert.True(File.Exists(sf), "ks_state.json must be preserved when restore cannot be confirmed");
+
+            // 3. Verify KillSwitchManager.cs contains NO blind fallback converting Block->Allow
             string ksSrc = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "src", "KillSwitchManager.cs");
             if (File.Exists(ksSrc))
             {

@@ -127,11 +127,17 @@ namespace AntigravityProxyApp
 
         private static void DeleteStateFile()
         {
+            string bak = SettingsStorage.GetBackupPath(StateFile);
             try
             {
                 if (File.Exists(StateFile)) File.Delete(StateFile);
             }
-            catch { }
+            catch (Exception ex) { AppCore.Log("KS DeleteStateFile: " + ex.Message); }
+            try
+            {
+                if (File.Exists(bak)) File.Delete(bak);
+            }
+            catch (Exception ex) { AppCore.Log("KS DeleteStateFile(.bak): " + ex.Message); }
         }
 
         private static string NextGenerationPrefix()
@@ -182,14 +188,89 @@ namespace AntigravityProxyApp
             return names;
         }
 
-        private static void RemoveRulesByNames(object policy, IEnumerable<string> names)
+        private static List<string> RemoveRulesByNamesChecked(object policy, IEnumerable<string> names)
         {
-            if (names == null) return;
+            var errors = new List<string>();
+            if (names == null) return errors;
             object rules = ComGet(policy, "Rules");
             foreach (var n in names)
             {
                 if (string.IsNullOrEmpty(n)) continue;
-                try { ComCall(rules, "Remove", n); } catch { }
+                try { ComCall(rules, "Remove", n); }
+                catch (Exception ex)
+                {
+                    string msg = "Не удалось удалить правило " + n + ": " + ex.Message;
+                    errors.Add(msg);
+                    AppCore.Log("KS " + msg);
+                }
+            }
+            return errors;
+        }
+
+        private static void RemoveRulesByNames(object policy, IEnumerable<string> names)
+        {
+            RemoveRulesByNamesChecked(policy, names);
+        }
+
+        private static bool VerifyProtectionActiveInternal(object policy, string mode, List<string> expectedRuleNames, bool requireOutboundBlock)
+        {
+            try
+            {
+                bool vDom = Convert.ToBoolean(ComGetIdx(policy, "FirewallEnabled", PROFILE_DOMAIN));
+                bool vPriv = Convert.ToBoolean(ComGetIdx(policy, "FirewallEnabled", PROFILE_PRIVATE));
+                bool vPub = Convert.ToBoolean(ComGetIdx(policy, "FirewallEnabled", PROFILE_PUBLIC));
+                if (!vDom || !vPriv || !vPub)
+                {
+                    LastError = "Не удалось подтвердить включение Windows Firewall на всех профилях";
+                    return false;
+                }
+                if (requireOutboundBlock)
+                {
+                    int oDom = Convert.ToInt32(ComGetIdx(policy, "DefaultOutboundAction", PROFILE_DOMAIN));
+                    int oPriv = Convert.ToInt32(ComGetIdx(policy, "DefaultOutboundAction", PROFILE_PRIVATE));
+                    int oPub = Convert.ToInt32(ComGetIdx(policy, "DefaultOutboundAction", PROFILE_PUBLIC));
+                    if (oDom != ACTION_BLOCK || oPriv != ACTION_BLOCK || oPub != ACTION_BLOCK)
+                    {
+                        LastError = "Не удалось подтвердить политику DefaultOutboundAction=Block в Windows Firewall";
+                        return false;
+                    }
+                }
+
+                if (expectedRuleNames != null && expectedRuleNames.Count > 0)
+                {
+                    object rules = ComGet(policy, "Rules");
+                    var enabledNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (object r in (IEnumerable)rules)
+                    {
+                        try
+                        {
+                            string rName = (ComGet(r, "Name") as string) ?? "";
+                            bool rEnabled = Convert.ToBoolean(ComGet(r, "Enabled"));
+                            if (!string.IsNullOrEmpty(rName) && rEnabled)
+                            {
+                                enabledNames.Add(rName);
+                            }
+                        }
+                        catch { }
+                    }
+                    int missing = 0;
+                    foreach (var exp in expectedRuleNames)
+                    {
+                        if (!enabledNames.Contains(exp)) missing++;
+                    }
+                    if (missing > 0)
+                    {
+                        LastError = string.Format("Не удалось подтвердить {0} правил(а) Kill Switch в Windows Firewall (режим {1})", missing, mode);
+                        return false;
+                    }
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                AppCore.Log("KS VerifyProtectionActive error: " + ex.Message);
+                LastError = "Ошибка проверки активных правил Windows Firewall: " + ex.Message;
+                return false;
             }
         }
 
@@ -607,39 +688,104 @@ namespace AntigravityProxyApp
             return true;
         }
 
-        private static bool RestoreSystemOutboundIfNeeded(object policy, bool restoreFirewallEnabled)
+        public static bool RestoreSystemOutboundIfNeeded(object policy, bool restoreFirewallEnabled, out string restoreError)
         {
+            restoreError = "";
             var st = LoadStateFile();
-            if (st == null || !st.baselineValid)
+            if (st == null)
             {
-                AppCore.Log("KS Restore: нет достоверной резервной копии (ks_state.json) — политики Windows Firewall оставлены без изменений");
+                return true;
+            }
+            if (!st.baselineValid)
+            {
+                if (!st.systemPolicyModified && !st.firewallEnabledModified)
+                {
+                    return true;
+                }
+                restoreError = "Нет достоверной резервной копии политик Windows Firewall (baselineValid=false) — политики не изменены, файл состояния сохранён";
+                AppCore.Log("KS Restore: " + restoreError);
                 return false;
             }
 
+            var errs = new List<string>();
             bool wasPolicyMod = st.systemPolicyModified;
             bool changed = false;
+
             if (wasPolicyMod)
             {
-                if (st.origOutDomain == 0 || st.origOutDomain == 1)
-                    try { ComSetIdx(policy, "DefaultOutboundAction", PROFILE_DOMAIN, st.origOutDomain); } catch { }
-                if (st.origOutPrivate == 0 || st.origOutPrivate == 1)
-                    try { ComSetIdx(policy, "DefaultOutboundAction", PROFILE_PRIVATE, st.origOutPrivate); } catch { }
-                if (st.origOutPublic == 0 || st.origOutPublic == 1)
-                    try { ComSetIdx(policy, "DefaultOutboundAction", PROFILE_PUBLIC, st.origOutPublic); } catch { }
-                st.systemPolicyModified = false;
-                changed = true;
+                int[] profs = { PROFILE_DOMAIN, PROFILE_PRIVATE, PROFILE_PUBLIC };
+                string[] pNames = { "Domain", "Private", "Public" };
+                int[] origOut = { st.origOutDomain, st.origOutPrivate, st.origOutPublic };
+                bool outAllOk = true;
+                for (int i = 0; i < profs.Length; i++)
+                {
+                    if (origOut[i] != 0 && origOut[i] != 1)
+                    {
+                        outAllOk = false;
+                        errs.Add("Недопустимое исходное значение DefaultOutboundAction для " + pNames[i]);
+                        continue;
+                    }
+                    try
+                    {
+                        ComSetIdx(policy, "DefaultOutboundAction", profs[i], origOut[i]);
+                        int actual = Convert.ToInt32(ComGetIdx(policy, "DefaultOutboundAction", profs[i]));
+                        if (actual != origOut[i])
+                        {
+                            outAllOk = false;
+                            errs.Add(string.Format("DefaultOutboundAction({0}) осталось {1} вместо {2}", pNames[i], actual, origOut[i]));
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        outAllOk = false;
+                        errs.Add("DefaultOutboundAction(" + pNames[i] + "): " + ex.Message);
+                    }
+                }
+                if (outAllOk)
+                {
+                    st.systemPolicyModified = false;
+                    changed = true;
+                }
             }
 
             if (restoreFirewallEnabled && (st.firewallEnabledModified || wasPolicyMod))
             {
-                try { ComSetIdx(policy, "FirewallEnabled", PROFILE_DOMAIN, st.origEnabledDomain); } catch { }
-                try { ComSetIdx(policy, "FirewallEnabled", PROFILE_PRIVATE, st.origEnabledPrivate); } catch { }
-                try { ComSetIdx(policy, "FirewallEnabled", PROFILE_PUBLIC, st.origEnabledPublic); } catch { }
-                st.firewallEnabledModified = false;
-                changed = true;
+                int[] profs = { PROFILE_DOMAIN, PROFILE_PRIVATE, PROFILE_PUBLIC };
+                string[] pNames = { "Domain", "Private", "Public" };
+                bool[] origEn = { st.origEnabledDomain, st.origEnabledPrivate, st.origEnabledPublic };
+                bool enAllOk = true;
+                for (int i = 0; i < profs.Length; i++)
+                {
+                    try
+                    {
+                        ComSetIdx(policy, "FirewallEnabled", profs[i], origEn[i]);
+                        bool actual = Convert.ToBoolean(ComGetIdx(policy, "FirewallEnabled", profs[i]));
+                        if (actual != origEn[i])
+                        {
+                            enAllOk = false;
+                            errs.Add(string.Format("FirewallEnabled({0}) осталось {1} вместо {2}", pNames[i], actual, origEn[i]));
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        enAllOk = false;
+                        errs.Add("FirewallEnabled(" + pNames[i] + "): " + ex.Message);
+                    }
+                }
+                if (enAllOk)
+                {
+                    st.firewallEnabledModified = false;
+                    changed = true;
+                }
             }
 
             if (changed) SaveStateFile(st);
+            if (errs.Count > 0)
+            {
+                restoreError = string.Join("; ", errs.ToArray());
+                AppCore.Log("KS Restore errors: " + restoreError);
+                return false;
+            }
             return true;
         }
 
@@ -851,10 +997,23 @@ namespace AntigravityProxyApp
                         throw;
                     }
 
-                    // 4. Only after all new rules succeeded: kill xray if locked, restore system outbound if switching from system mode, remove old rules
+                    // 4. Verify all new rules are actually enabled in Windows Firewall BEFORE removing old rules
+                    if (!VerifyProtectionActiveInternal(policy, mode, createdNames, false))
+                    {
+                        RemoveRulesByNames(policy, createdNames);
+                        if (CountRulesInternal(policy) == 0) CurrentState = KillSwitchState.Disabled;
+                        return false;
+                    }
+
+                    // 5. Only after all new rules are verified: kill xray if locked, restore system outbound if switching from system mode, remove old rules
                     if (lockedDown) KillXrayProcesses();
-                    RestoreSystemOutboundIfNeeded(policy, false);
-                    RemoveRulesByNames(policy, oldRuleNames);
+                    string restoreErr;
+                    if (!RestoreSystemOutboundIfNeeded(policy, false, out restoreErr))
+                    {
+                        AppCore.Log("KS Apply(apps) outbound restore warning: " + restoreErr);
+                    }
+                    var rmErrs = RemoveRulesByNamesChecked(policy, oldRuleNames);
+                    if (rmErrs.Count > 0) AppCore.Log("KS Apply(apps) old rule cleanup warnings: " + string.Join("; ", rmErrs.ToArray()));
 
                     var st = LoadStateFile() ?? new KillSwitchStateFile();
                     st.lastMode = mode;
@@ -983,9 +1142,11 @@ namespace AntigravityProxyApp
                     }
 
                     // Flip system outbound policy to BLOCK + FirewallEnabled=true across all 3 profiles and verify via read-back
-                    if (!EnsureFirewallEnabledAndVerified(policy, mode, true, allProxyIps))
+                    if (!EnsureFirewallEnabledAndVerified(policy, mode, true, allProxyIps) ||
+                        !VerifyProtectionActiveInternal(policy, mode, createdNames, true))
                     {
                         RemoveRulesByNames(policy, createdNames);
+                        if (CountRulesInternal(policy) == 0) CurrentState = KillSwitchState.Disabled;
                         return false;
                     }
                 }
@@ -996,7 +1157,8 @@ namespace AntigravityProxyApp
                 }
 
                 // 3. Only after new rules + verified Block policy are active: remove old generation rules
-                RemoveRulesByNames(policy, oldSysRuleNames);
+                var rmSysErrs = RemoveRulesByNamesChecked(policy, oldSysRuleNames);
+                if (rmSysErrs.Count > 0) AppCore.Log("KS Apply(system) old rule cleanup warnings: " + string.Join("; ", rmSysErrs.ToArray()));
                 if (lockedDown) KillXrayProcesses();
 
                 CurrentState = lockedDown ? KillSwitchState.Locked : KillSwitchState.Armed;
@@ -1007,6 +1169,7 @@ namespace AntigravityProxyApp
             catch (Exception ex)
             {
                 LastError = ex.Message;
+                try { if (CountActiveRules() == 0) CurrentState = KillSwitchState.Disabled; } catch { }
                 AppCore.Log("KS Apply error: " + ex.ToString());
                 return false;
             }
@@ -1064,12 +1227,29 @@ namespace AntigravityProxyApp
             try
             {
                 object policy = CreateFwPolicy();
-                RestoreSystemOutboundIfNeeded(policy, true);
-                RemoveAllOurRules(policy);
-                DeleteStateFile();
-                CurrentState = KillSwitchState.Disabled;
-                AppCore.Log("KS Disarm: rules removed and baseline restored (if valid)");
-                return true;
+                string policyErr;
+                bool policyOk = RestoreSystemOutboundIfNeeded(policy, true, out policyErr);
+                var removeErrs = RemoveRulesByNamesChecked(policy, CollectOurRuleNames(policy));
+                int remaining = CountRulesInternal(policy);
+
+                if (policyOk && removeErrs.Count == 0 && remaining == 0)
+                {
+                    DeleteStateFile();
+                    CurrentState = KillSwitchState.Disabled;
+                    AppCore.Log("KS Disarm: all rules removed, baseline verified and state cleared");
+                    return true;
+                }
+
+                // Keep ks_state.json and .bak intact until restoration is fully verified!
+                var parts = new List<string>();
+                if (!policyOk && !string.IsNullOrEmpty(policyErr)) parts.Add(policyErr);
+                if (removeErrs.Count > 0) parts.Add(string.Join("; ", removeErrs.ToArray()));
+                if (remaining > 0) parts.Add("Осталось активных правил ZeroG_KS: " + remaining);
+                LastError = parts.Count > 0
+                    ? string.Join(" | ", parts.ToArray())
+                    : "Не удалось подтвердить полное восстановление Windows Firewall";
+                AppCore.Log("KS Disarm incomplete (state preserved): " + LastError);
+                return false;
             }
             catch (Exception ex)
             {

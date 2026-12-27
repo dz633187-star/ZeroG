@@ -292,7 +292,31 @@ namespace AntigravityProxyApp
             return copy;
         }
 
+        public static bool ContainsPlaintextCredentials(string rawJson)
+        {
+            if (string.IsNullOrWhiteSpace(rawJson)) return false;
+            try
+            {
+                var ser = new JavaScriptSerializer();
+                var loaded = ser.Deserialize<AppSettings>(rawJson);
+                if (loaded == null || loaded.proxies == null) return false;
+                foreach (var px in loaded.proxies)
+                {
+                    if (px == null) continue;
+                    if (!string.IsNullOrEmpty(px.user) && !SecretStore.IsDpapiProtected(px.user)) return true;
+                    if (!string.IsNullOrEmpty(px.pass) && !SecretStore.IsDpapiProtected(px.pass)) return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
         public static void SaveSettingsToPath(string settingsPath, AppSettings s)
+        {
+            SaveSettingsToPath(settingsPath, s, true);
+        }
+
+        public static void SaveSettingsToPath(string settingsPath, AppSettings s, bool createBackup)
         {
             if (s == null) return;
             var protectedCopy = CloneForStorage(s, true, false);
@@ -302,7 +326,28 @@ namespace AntigravityProxyApp
             {
                 throw new InvalidDataException("Сериализованные настройки не прошли проверку JSON");
             }
-            WriteTextAtomicWithBackup(settingsPath, json, true, true, true);
+
+            bool existingHasPlaintext = false;
+            if (createBackup && File.Exists(settingsPath))
+            {
+                try
+                {
+                    string prev = File.ReadAllText(settingsPath, Encoding.UTF8);
+                    existingHasPlaintext = ContainsPlaintextCredentials(prev);
+                }
+                catch { }
+            }
+
+            WriteTextAtomicWithBackup(settingsPath, json, createBackup && !existingHasPlaintext, true, true);
+
+            // Never leave plaintext secrets inside .bak after writing DPAPI-protected primary file
+            if (existingHasPlaintext)
+            {
+                string bakPath = GetBackupPath(settingsPath);
+                SecretStore.SecureDeleteFile(bakPath);
+                WriteTextAtomicWithBackup(bakPath, json, false, false, true);
+                AppCore.Log("Replaced plaintext settings backup with DPAPI-protected snapshot");
+            }
         }
 
         public static AppSettings LoadSettingsFromPath(string settingsPath, out string recoveryNotice, out bool migratedLegacyPlaintext)
@@ -365,16 +410,48 @@ namespace AntigravityProxyApp
                 }
             }
 
+            string bakPath = GetBackupPath(settingsPath);
+            bool stalePlaintextBackup = false;
+            if (File.Exists(bakPath))
+            {
+                try
+                {
+                    string bakRaw = File.ReadAllText(bakPath, Encoding.UTF8);
+                    stalePlaintextBackup = ContainsPlaintextCredentials(bakRaw);
+                }
+                catch { }
+            }
+
             if (migratedLegacyPlaintext && File.Exists(settingsPath))
             {
                 try
                 {
-                    SaveSettingsToPath(settingsPath, s);
-                    AppCore.Log("Settings credentials migrated from plaintext to DPAPI");
+                    SaveSettingsToPath(settingsPath, s, false);
+                    var protectedCopy = CloneForStorage(s, true, false);
+                    string protectedJson = new JavaScriptSerializer().Serialize(protectedCopy);
+                    SecretStore.SecureDeleteFile(bakPath);
+                    WriteTextAtomicWithBackup(bakPath, protectedJson, false, false, true);
+                    stalePlaintextBackup = false;
+                    AppCore.Log("Settings credentials migrated from plaintext to DPAPI (primary + backup scrubbed)");
                 }
                 catch (Exception ex)
                 {
                     AppCore.Log("DPAPI migration save error: " + ex.Message);
+                }
+            }
+            else if (stalePlaintextBackup && File.Exists(settingsPath))
+            {
+                try
+                {
+                    var protectedCopy = CloneForStorage(s, true, false);
+                    string protectedJson = new JavaScriptSerializer().Serialize(protectedCopy);
+                    SecretStore.SecureDeleteFile(bakPath);
+                    WriteTextAtomicWithBackup(bakPath, protectedJson, false, false, true);
+                    AppCore.Log("Scrubbed plaintext credentials from settings.json.bak");
+                }
+                catch (Exception ex)
+                {
+                    AppCore.Log("DPAPI backup scrub error: " + ex.Message);
                 }
             }
 

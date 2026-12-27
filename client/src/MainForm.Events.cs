@@ -1010,13 +1010,16 @@ namespace AntigravityProxyApp
                     _settings.proxyEnabled = true;
                     AppCore.SaveSettings(_settings);
                     UpdateProxyToggleButton();
-                    await Task.Run(() =>
+                    bool ksOk = await Task.Run(() =>
                     {
                         bool ksOn = _settings.killSwitch != null && _settings.killSwitch.enabled && AppCore.IsRunAsAdmin();
-                        if (ksOn) KillSwitchManager.Apply(_settings, GetActiveProxy(), AppCore.TunEnabled && AppCore.TestTunActive(), false, true);
+                        bool okPre = true;
+                        if (ksOn) okPre = KillSwitchManager.Apply(_settings, GetActiveProxy(), AppCore.TunEnabled && AppCore.TestTunActive(), false, true);
                         EnsureActiveProxySynced();
-                        if (ksOn) KillSwitchManager.Apply(_settings, GetActiveProxy(), AppCore.TunEnabled && AppCore.TestTunActive(), false, true);
+                        if (ksOn) return KillSwitchManager.Apply(_settings, GetActiveProxy(), AppCore.TunEnabled && AppCore.TestTunActive(), false, true) && okPre;
+                        return okPre;
                     });
+                    if (!ksOk) NotifyKillSwitchError("Не удалось обновить Kill Switch при включении системного прокси");
                     UpdateKillSwitchUI();
                 }
                 AppCore.SetSystemProxy(!current, _settings.authBrowserProxy != false && IsProxyEnabled());
@@ -1057,34 +1060,38 @@ namespace AntigravityProxyApp
                     btnSrvToggleTun.Text = "Запуск…";
 
                     AppCore.TunEnabled = true;
+                    bool ksApplyOk = true;
                     bool ok = await Task.Run(() =>
                     {
                         bool ksOn = _settings.killSwitch != null && _settings.killSwitch.enabled && AppCore.IsRunAsAdmin();
                         if (ksOn && KillSwitchManager.CurrentState == KillSwitchState.Locked)
                         {
-                            KillSwitchManager.Apply(_settings, act, false, false, true);
+                            ksApplyOk = KillSwitchManager.Apply(_settings, act, false, false, true);
                         }
                         AppCore.WriteXrayConfig(act.host, act.port, act.user, act.pass, act.NormalizedProtocol());
                         bool started = AppCore.RestartXray();
                         if (started && ksOn)
                         {
-                            KillSwitchManager.Apply(_settings, act, AppCore.TestTunActive(), false, true);
+                            ksApplyOk = KillSwitchManager.Apply(_settings, act, AppCore.TestTunActive(), false, true) && ksApplyOk;
                         }
                         return started;
                     });
+                    if (!ksApplyOk) NotifyKillSwitchError("Не удалось обновить Kill Switch при включении TUN");
 
                     if (!ok)
                     {
                         AppCore.TunEnabled = false;
-                        await Task.Run(() =>
+                        bool ksRollbackOk = await Task.Run(() =>
                         {
                             AppCore.WriteXrayConfig(act.host, act.port, act.user, act.pass, act.NormalizedProtocol());
                             AppCore.RestartXray();
                             if (_settings.killSwitch != null && _settings.killSwitch.enabled)
                             {
-                                KillSwitchManager.Apply(_settings, act, false, false);
+                                return KillSwitchManager.Apply(_settings, act, false, false);
                             }
+                            return true;
                         });
+                        if (!ksRollbackOk) NotifyKillSwitchError("Не удалось восстановить Kill Switch после ошибки TUN");
                         MessageBox.Show("Не удалось включить VPN-режим (TUN):\n" + AppCore.LastXrayError,
                             "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     }
@@ -1099,15 +1106,17 @@ namespace AntigravityProxyApp
                     btnSrvToggleTun.Text = "Стоп…";
 
                     AppCore.TunEnabled = false;
-                    await Task.Run(() =>
+                    bool ksOk = await Task.Run(() =>
                     {
                         AppCore.WriteXrayConfig(act.host, act.port, act.user, act.pass, act.NormalizedProtocol());
                         AppCore.RestartXray();
                         if (_settings.killSwitch != null && _settings.killSwitch.enabled && AppCore.IsRunAsAdmin())
                         {
-                            KillSwitchManager.Apply(_settings, act, false, false);
+                            return KillSwitchManager.Apply(_settings, act, false, false);
                         }
+                        return true;
                     });
+                    if (!ksOk) NotifyKillSwitchError("Не удалось обновить Kill Switch при отключении TUN");
 
                     btnVpnMode.Enabled = true;
                     btnSrvToggleTun.Enabled = true;

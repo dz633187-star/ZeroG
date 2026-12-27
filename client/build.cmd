@@ -39,6 +39,15 @@ if %errorlevel% neq 0 (
     exit /b %errorlevel%
 )
 
+if not "%ZEROG_SKIP_SIGN%"=="1" (
+    echo [2b/4] Signing AntigravityProxy.exe and Uninstall.exe...
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0sign.ps1" -Files "%~dp0AntigravityProxy.exe","%~dp0Uninstall.exe"
+    if errorlevel 1 (
+        echo [ERROR] Failed to sign AntigravityProxy.exe / Uninstall.exe
+        exit /b 1
+    )
+)
+
 echo [3/4] Compiling AntigravityProxySetup.exe (self-contained)...
 "%CSC%" /nologo /target:winexe /win32icon:"%~dp0AntigravityProxy.ico" /r:Microsoft.CSharp.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll /resource:"%~dp0AntigravityProxy.exe",AntigravityProxy.exe /resource:"%~dp0Uninstall.exe",Uninstall.exe /resource:"%~dp0AntigravityProxy.ico",AntigravityProxy.ico /resource:"%~dp0..\bypass\ag-region-bypass.ps1",ag-region-bypass.ps1 /resource:"%~dp0..\bypass\ag-region-bypass.cmd",ag-region-bypass.cmd /out:"%~dp0AntigravityProxySetup.exe" "%~dp0Installer.cs"
 if %errorlevel% neq 0 (
@@ -46,7 +55,16 @@ if %errorlevel% neq 0 (
     exit /b %errorlevel%
 )
 
-echo [OK] All targets compiled successfully!
+if not "%ZEROG_SKIP_SIGN%"=="1" (
+    echo [3b/4] Signing AntigravityProxySetup.exe...
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0sign.ps1" -Files "%~dp0AntigravityProxySetup.exe"
+    if errorlevel 1 (
+        echo [ERROR] Failed to sign AntigravityProxySetup.exe
+        exit /b 1
+    )
+)
+
+echo [OK] All targets compiled and signed successfully!
 exit /b 0
 
 :init_vc

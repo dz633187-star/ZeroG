@@ -1,6 +1,6 @@
 {
-  "version": "2.5.0",
-  "downloadUrl": "https://github.com/dz633187-star/ZeroG/releases/download/v2.5.0/AntigravityProxy.exe",
-  "sha256": "8a545ae1721c9328a029cded04c32ea394bc505c9fb66e5eeee078d2a0e49d3b",
-  "notes": "Крупное обновление безопасности и архитектуры: разделены переключатели прокси и Kill Switch, атомарная смена правил Windows Firewall, явные Block-правила против обхода сторонними Allow, строгая проверка резервной копии политик и брандмауэра, криптографическая проверка обновлений (PE + SHA-256 + Authenticode) с автоматическим откатом, DPAPI-шифрование учётных данных и config.dpapi с запуском Xray через stdin, зашифрованный и безопасный экспорт, атомарная запись настроек с восстановлением из .bak, модульная структура client/src и набор Windows-автотестов."
+  "version": "2.5.1",
+  "downloadUrl": "https://github.com/dz633187-star/ZeroG/releases/download/v2.5.1/AntigravityProxy.exe",
+  "sha256": "70dd6b62b9b7d515cfc6e630e82d2a0585b2d94f8674eacedad2bd72784182df",
+  "notes": "Исправления безопасности: встроенная подпись Authenticode (SHA-256 + DigiCert timestamp) всех EXE и pinned-проверка в обновлялке, защита settings.json.bak от утечки паролей при DPAPI-миграции, строгая проверка результата KillSwitchManager.Apply() с реальным подтверждением правил, сохранение ks_state.json/.bak до подтверждённого восстановления политик и правил."
 }

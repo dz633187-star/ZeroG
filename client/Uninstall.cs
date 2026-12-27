@@ -386,28 +386,85 @@ namespace AntigravityProxyUninstall
                     }
                     else if (isAdmin)
                     {
+                        bool allRestored = true;
                         if (baselineValid && systemPolicyModified)
                         {
-                            try { policy.GetType().InvokeMember("DefaultOutboundAction", BindingFlags.SetProperty, null, policy, new object[] { 1, origOutDom }); } catch { }
-                            try { policy.GetType().InvokeMember("DefaultOutboundAction", BindingFlags.SetProperty, null, policy, new object[] { 2, origOutPriv }); } catch { }
-                            try { policy.GetType().InvokeMember("DefaultOutboundAction", BindingFlags.SetProperty, null, policy, new object[] { 4, origOutPub }); } catch { }
+                            int[] profs = { 1, 2, 4 };
+                            int[] targets = { origOutDom, origOutPriv, origOutPub };
+                            for (int i = 0; i < profs.Length; i++)
+                            {
+                                try
+                                {
+                                    policy.GetType().InvokeMember("DefaultOutboundAction", BindingFlags.SetProperty, null, policy, new object[] { profs[i], targets[i] });
+                                    int actual = Convert.ToInt32(policy.GetType().InvokeMember("DefaultOutboundAction", BindingFlags.GetProperty, null, policy, new object[] { profs[i] }));
+                                    if (actual != targets[i]) allRestored = false;
+                                }
+                                catch { allRestored = false; }
+                            }
                         }
                         if (baselineValid && (systemPolicyModified || firewallEnabledModified))
                         {
-                            try { policy.GetType().InvokeMember("FirewallEnabled", BindingFlags.SetProperty, null, policy, new object[] { 1, origEnDom }); } catch { }
-                            try { policy.GetType().InvokeMember("FirewallEnabled", BindingFlags.SetProperty, null, policy, new object[] { 2, origEnPriv }); } catch { }
-                            try { policy.GetType().InvokeMember("FirewallEnabled", BindingFlags.SetProperty, null, policy, new object[] { 4, origEnPub }); } catch { }
+                            int[] profs = { 1, 2, 4 };
+                            bool[] targets = { origEnDom, origEnPriv, origEnPub };
+                            for (int i = 0; i < profs.Length; i++)
+                            {
+                                try
+                                {
+                                    policy.GetType().InvokeMember("FirewallEnabled", BindingFlags.SetProperty, null, policy, new object[] { profs[i], targets[i] });
+                                    bool actual = Convert.ToBoolean(policy.GetType().InvokeMember("FirewallEnabled", BindingFlags.GetProperty, null, policy, new object[] { profs[i] }));
+                                    if (actual != targets[i]) allRestored = false;
+                                }
+                                catch { allRestored = false; }
+                            }
                         }
+                        if (!baselineValid && (systemPolicyModified || firewallEnabledModified))
+                        {
+                            allRestored = false;
+                        }
+
                         foreach (var n in names)
                         {
-                            try { rules.GetType().InvokeMember("Remove", BindingFlags.InvokeMethod, null, rules, new object[] { n }); } catch { }
+                            try { rules.GetType().InvokeMember("Remove", BindingFlags.InvokeMethod, null, rules, new object[] { n }); }
+                            catch { allRestored = false; }
+                        }
+
+                        int remaining = 0;
+                        foreach (object r in (IEnumerable)rules)
+                        {
+                            try
+                            {
+                                string name = (r.GetType().InvokeMember("Name", BindingFlags.GetProperty, null, r, null) as string) ?? "";
+                                string grp = (r.GetType().InvokeMember("Grouping", BindingFlags.GetProperty, null, r, null) as string) ?? "";
+                                if (name.StartsWith("ZeroG_KS_", StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(grp, "ZeroG Kill Switch", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    remaining++;
+                                }
+                            }
+                            catch { allRestored = false; }
+                        }
+                        if (remaining > 0) allRestored = false;
+
+                        if (!allRestored)
+                        {
+                            // Keep ks_state.json and .bak so user/recovery can retry later
+                            return;
                         }
                     }
+                    else
+                    {
+                        return;
+                    }
+                }
+                else
+                {
+                    return;
                 }
             }
-            catch { }
+            catch { return; }
 
             try { if (File.Exists(ksStatePath)) File.Delete(ksStatePath); } catch { }
+            try { if (File.Exists(ksStatePath + ".bak")) File.Delete(ksStatePath + ".bak"); } catch { }
         }
     }
 

@@ -28,6 +28,7 @@ namespace AntigravityProxyApp
     {
         public const string RepoOwner = "dz633187-star";
         public const string RepoName = "ZeroG";
+        public const string PinnedSignerCertSha256 = "de44e5fbade9e55071e56f399908d0db4ee1c195541813f939dd1de47729cdea";
         public const long MaxUpdateBytes = 100L * 1024L * 1024L;
 
         private static readonly HashSet<string> AllowedRedirectHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -194,6 +195,19 @@ namespace AntigravityProxyApp
             return true;
         }
 
+        public static string ComputeCertSha256Hex(X509Certificate cert)
+        {
+            if (cert == null) return "";
+            byte[] raw = cert.GetRawCertData();
+            using (var sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(raw);
+                var sb = new StringBuilder(hash.Length * 2);
+                foreach (byte b in hash) sb.Append(b.ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
         public static AuthenticodeResult VerifyAuthenticodeSignature(string exePath)
         {
             var res = new AuthenticodeResult { Valid = false, Status = "Unknown", Subject = "", Thumbprint = "" };
@@ -238,6 +252,7 @@ namespace AntigravityProxyApp
                 else if (code == 0x80096010) res.Status = "HashMismatch";
                 else if (code == 0x800B0101) res.Status = "CertExpired";
                 else if (code == 0x800B0109) res.Status = "UntrustedRoot";
+                else if (code == 0x800B010A) res.Status = "CertChain";
                 else res.Status = "Invalid_0x" + code.ToString("X8");
 
                 // Close state handle
@@ -245,7 +260,8 @@ namespace AntigravityProxyApp
                 Marshal.StructureToPtr(wvtData, wvtDataPtr, false);
                 WinVerifyTrust(IntPtr.Zero, WINTRUST_ACTION_GENERIC_VERIFY_V2, wvtDataPtr);
 
-                if (res.Valid)
+                bool canCheckPinned = (code == 0x800B0109 || code == 0x800B010A);
+                if (res.Valid || canCheckPinned)
                 {
                     try
                     {
@@ -254,6 +270,18 @@ namespace AntigravityProxyApp
                         {
                             res.Subject = cert.Subject ?? "";
                             res.Thumbprint = cert.GetCertHashString() ?? "";
+                            if (canCheckPinned && !string.IsNullOrEmpty(PinnedSignerCertSha256))
+                            {
+                                string certSha = ComputeCertSha256Hex(cert);
+                                var cert2 = new X509Certificate2(cert);
+                                DateTime now = DateTime.UtcNow;
+                                bool inWindow = now >= cert2.NotBefore.ToUniversalTime() && now <= cert2.NotAfter.ToUniversalTime();
+                                if (inWindow && SecretStore.TimingSafeEquals(certSha, PinnedSignerCertSha256.Trim().ToLowerInvariant()))
+                                {
+                                    res.Valid = true;
+                                    res.Status = "ValidPinned";
+                                }
+                            }
                         }
                     }
                     catch { }
