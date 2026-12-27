@@ -7,6 +7,7 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -277,10 +278,62 @@ namespace AntigravityProxyUninstall
                 btnCancel.Enabled = true;
             }
         }
-        private static void CleanupKillSwitchFirewall()
+        private static bool ParseJsonBool(string json, string key, out bool val)
+        {
+            val = false;
+            var m = Regex.Match(json, "\"" + Regex.Escape(key) + "\"\\s*:\\s*(true|false)", RegexOptions.IgnoreCase);
+            if (!m.Success) return false;
+            val = string.Equals(m.Groups[1].Value, "true", StringComparison.OrdinalIgnoreCase);
+            return true;
+        }
+
+        private static bool ParseJsonInt(string json, string key, out int val)
+        {
+            val = 0;
+            var m = Regex.Match(json, "\"" + Regex.Escape(key) + "\"\\s*:\\s*(-?\\d+)");
+            if (!m.Success) return false;
+            return int.TryParse(m.Groups[1].Value, out val);
+        }
+
+        internal static void CleanupKillSwitchFirewall()
         {
             string localApp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AntigravityProxy");
             string ksStatePath = Path.Combine(localApp, "ks_state.json");
+
+            bool hasState = File.Exists(ksStatePath);
+            bool baselineValid = false;
+            bool systemPolicyModified = false;
+            bool firewallEnabledModified = false;
+            int origOutDom = -1, origOutPriv = -1, origOutPub = -1;
+            bool origEnDom = true, origEnPriv = true, origEnPub = true;
+
+            if (hasState)
+            {
+                try
+                {
+                    string json = File.ReadAllText(ksStatePath);
+                    bool bv = false;
+                    if (ParseJsonBool(json, "baselineValid", out bv) && bv)
+                    {
+                        bool spm = false, fem = false;
+                        ParseJsonBool(json, "systemPolicyModified", out spm);
+                        ParseJsonBool(json, "firewallEnabledModified", out fem);
+                        bool okD = ParseJsonInt(json, "origOutDomain", out origOutDom) && (origOutDom == 0 || origOutDom == 1);
+                        bool okPr = ParseJsonInt(json, "origOutPrivate", out origOutPriv) && (origOutPriv == 0 || origOutPriv == 1);
+                        bool okPu = ParseJsonInt(json, "origOutPublic", out origOutPub) && (origOutPub == 0 || origOutPub == 1);
+                        bool okEnD = ParseJsonBool(json, "origEnabledDomain", out origEnDom);
+                        bool okEnPr = ParseJsonBool(json, "origEnabledPrivate", out origEnPriv);
+                        bool okEnPu = ParseJsonBool(json, "origEnabledPublic", out origEnPub);
+                        if (okD && okPr && okPu && okEnD && okEnPr && okEnPu)
+                        {
+                            baselineValid = true;
+                            systemPolicyModified = spm;
+                            firewallEnabledModified = fem;
+                        }
+                    }
+                }
+                catch { }
+            }
 
             try
             {
@@ -311,13 +364,14 @@ namespace AntigravityProxyUninstall
                         catch { }
                     }
 
-                    bool hasPolicyMod = File.Exists(ksStatePath);
-                    if ((names.Count > 0 || hasPolicyMod) && !isAdmin)
+                    bool hasValidPolicyMod = baselineValid && (systemPolicyModified || firewallEnabledModified);
+                    if ((names.Count > 0 || hasValidPolicyMod) && !isAdmin)
                     {
+                        string ownExe = Process.GetCurrentProcess().MainModule.FileName;
                         var psi = new ProcessStartInfo
                         {
-                            FileName = "cmd.exe",
-                            Arguments = "/c netsh advfirewall set allprofiles firewallpolicy blockinbound,allowoutbound & netsh advfirewall firewall delete rule name=all group=\"ZeroG Kill Switch\"",
+                            FileName = ownExe,
+                            Arguments = "--cleanup-ks",
                             UseShellExecute = true,
                             Verb = "runas",
                             WindowStyle = ProcessWindowStyle.Hidden
@@ -325,19 +379,24 @@ namespace AntigravityProxyUninstall
                         try
                         {
                             var proc = Process.Start(psi);
-                            if (proc != null) proc.WaitForExit(8000);
+                            if (proc != null) proc.WaitForExit(15000);
                         }
                         catch { }
+                        return;
                     }
                     else if (isAdmin)
                     {
-                        if (hasPolicyMod)
+                        if (baselineValid && systemPolicyModified)
                         {
-                            int[] profiles = { 1, 2, 4 };
-                            foreach (int prof in profiles)
-                            {
-                                try { policy.GetType().InvokeMember("DefaultOutboundAction", BindingFlags.SetProperty, null, policy, new object[] { prof, 1 }); } catch { }
-                            }
+                            try { policy.GetType().InvokeMember("DefaultOutboundAction", BindingFlags.SetProperty, null, policy, new object[] { 1, origOutDom }); } catch { }
+                            try { policy.GetType().InvokeMember("DefaultOutboundAction", BindingFlags.SetProperty, null, policy, new object[] { 2, origOutPriv }); } catch { }
+                            try { policy.GetType().InvokeMember("DefaultOutboundAction", BindingFlags.SetProperty, null, policy, new object[] { 4, origOutPub }); } catch { }
+                        }
+                        if (baselineValid && (systemPolicyModified || firewallEnabledModified))
+                        {
+                            try { policy.GetType().InvokeMember("FirewallEnabled", BindingFlags.SetProperty, null, policy, new object[] { 1, origEnDom }); } catch { }
+                            try { policy.GetType().InvokeMember("FirewallEnabled", BindingFlags.SetProperty, null, policy, new object[] { 2, origEnPriv }); } catch { }
+                            try { policy.GetType().InvokeMember("FirewallEnabled", BindingFlags.SetProperty, null, policy, new object[] { 4, origEnPub }); } catch { }
                         }
                         foreach (var n in names)
                         {
@@ -355,8 +414,19 @@ namespace AntigravityProxyUninstall
     static class Program
     {
         [STAThread]
-        static void Main()
+        static void Main(string[] args)
         {
+            if (args != null)
+            {
+                foreach (var a in args)
+                {
+                    if (string.Equals(a, "--cleanup-ks", StringComparison.OrdinalIgnoreCase))
+                    {
+                        UninstallForm.CleanupKillSwitchFirewall();
+                        return;
+                    }
+                }
+            }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new UninstallForm());
